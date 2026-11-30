@@ -141,6 +141,17 @@ count and any line dropped for being too long. The line under the header
 shows the command path: the phase, the reply being waited for, the queue
 depth and the last refusal, timeout or restart.
 
+Under that line a warning in red reads "No sensor data for" a number of
+seconds. It shows when the command path is live, this session has enabled a
+sensor and the host has seen no new sensor line for longer than twice the
+bench's one-second `run` renewal, 2 s, or twice the slowest report interval
+commanded for an enabled sensor if that is longer. It counts from the last new
+sensor line, or from the moment the first sensor was enabled or the path
+became live. The replies of the bench do not reset it, and nor does a line
+that exactly repeats a sensor's latest event time and sequence number. It
+states how long the sensor data has been absent and asserts no cause. It
+clears at the next sensor line, and a replay never shows it.
+
 The Sensors tab shows a table that lists each sensor that has reported, with the
 state the session commanded, the commanded rate beside the delivered rate, the
 sample count of the window and the latest accuracy as its LP-4 name. The G line

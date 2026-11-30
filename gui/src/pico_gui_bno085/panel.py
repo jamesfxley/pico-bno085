@@ -73,6 +73,14 @@ _DEFAULT_INTERVAL_US = 10_000
 # the page sends, and ten drawings a second read as continuous motion.
 CHART_INTERVAL_SECONDS = 0.1
 
+# The page warns that no sensor data has arrived once this long has passed
+# on the host's clock with the command path live and a sensor enabled. Two
+# seconds is twice the bench's one-second `run` renewal, so a renewal gap
+# never reaches it; it is raised to twice the slowest report interval this
+# session commanded, so a deliberately slow sensor does not trip it.
+_STALL_SECONDS = 2.0
+_MICROSECONDS = 1_000_000
+
 # The three rotation sources the page offers, all of LP-6's rotation kinds
 # the bench prints: the rotation vector (`Q`), the game rotation vector
 # (`R`) and the gyro-integrated rotation vector (`G`).
@@ -525,6 +533,14 @@ def calibration_text(calibration: CalibrationStatus | None) -> str:
     )
 
 
+def _stall_text(seconds: float) -> str:
+    """Return the warning for a stream that has gone quiet for `seconds`.
+
+    It states how long ago the last sensor data arrived and asserts no cause.
+    """
+    return f"No sensor data for {int(seconds)} s"
+
+
 def response_text(line: str) -> str:
     """Return the last command response as it was received."""
     return f"last command response: {line}" if line else "no command response yet"
@@ -621,6 +637,8 @@ class Page:
         self._drawn_at: dict[int, float] = {}
         self._sensor_rows: list[dict[str, str | int]] | None = None
         self._health_rows: list[dict[str, str | int]] | None = None
+        self._samples_seen: tuple[tuple[int, int, int], ...] = ()
+        self._data_at: float | None = None
         apply_theme()
         self.bar = ConnectionBar(sources.label)
         with ui.row().classes("w-full items-start"):
@@ -633,6 +651,7 @@ class Page:
                             on_click=self._retry_clicked,
                         ).mark("retry")
                         self.retry.disable()
+                self.stall = ui.label().classes("text-lg text-negative")
                 self.line = StatusLine()
                 self.note = StatusLine()
                 with ui.row().classes("w-full items-stretch"):
@@ -862,6 +881,7 @@ class Page:
             self._show_sensors(
                 sensor_rows(current, state.enabled, state.commanded),
             )
+            self._refresh_stall(current, state)
         self._refresh_orientation(current)
         rows = health_rows(current)
         if rows != self._health_rows:
@@ -879,6 +899,36 @@ class Page:
         if sources.replay is not None:
             self._refresh_replay(sources.replay)
         self.line.update(summary(current))
+
+    def _refresh_stall(self, current: Snapshot, state: ControllerState) -> None:
+        """Warn when a live, enabled bench has sent no telemetry for a while.
+
+        The time is the host's: the model's event times stop with the
+        stream, so they cannot show a silence. The silence counts from the
+        last new sample, or from the moment the first sensor was enabled or
+        the command path became live, whichever is later; a refresh with no
+        sensor enabled or the path not live restarts it.
+        """
+        now = self._clock()
+        seen = tuple(
+            (stats.sensor, stats.latest.time_us, stats.latest.seq)
+            for stats in current.sensors
+        )
+        if (
+            seen != self._samples_seen
+            or self._data_at is None
+            or not state.enabled
+            or state.phase is not Phase.LIVE
+        ):
+            self._samples_seen = seen
+            self._data_at = now
+        silent = now - self._data_at
+        slowest = max(
+            (state.commanded.get(sensor, 0) for sensor in state.enabled),
+            default=0,
+        )
+        limit = max(_STALL_SECONDS, 2 * slowest / _MICROSECONDS)
+        self.stall.set_text(_stall_text(silent) if silent > limit else "")
 
     def _switched_on(self) -> set[int]:
         """Return the sensors whose calibration switch is on."""

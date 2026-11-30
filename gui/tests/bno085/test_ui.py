@@ -63,6 +63,8 @@ class FakeCommands:
         self.submitted: list[DeviceCommand] = []
         self.retries = 0
         self.phase = Phase.LIVE
+        self.enabled = frozenset({0x05})
+        self.commanded = {0x05: 10_000}
 
     def submit(self, command: DeviceCommand) -> None:
         self.submitted.append(command)
@@ -75,8 +77,8 @@ class FakeCommands:
             self.phase,
             True,
             False,
-            frozenset({0x05}),
-            {0x05: 10_000},
+            self.enabled,
+            self.commanded,
             "",
             None,
             0,
@@ -1174,3 +1176,164 @@ async def test_the_high_line_ignores_a_g_line_as_the_latest_sample(
     )
     await open_page(user, replay_sources(monitor))
     await user.should_not_see(HIGH_LINE)
+
+
+SILENCE_LINES = (
+    "# stats bus=spi ready=1 state=2 fault=0 cargoes_in=24275 events_decoded=24267",
+    "# done events=0",
+    "# run 1000",
+)
+SILENCE = "No sensor data for"
+
+
+def live_sources(monitor: Monitor, commands: FakeCommands) -> Sources:
+    return Sources(
+        label="board EXAMPLE-SERIAL",
+        status=lambda: Status(State.CONNECTED),
+        snapshot=monitor.snapshot,
+        history=monitor.history,
+        tick=lambda: None,
+        commands=commands.surface(),
+        replay=None,
+        recording=None,
+    )
+
+
+async def test_the_page_warns_when_a_live_bench_sends_no_sensor_data(
+    user: User,
+) -> None:
+    monitor = fed(STALL_LINES)
+    clock = FakeClock()
+    page = await open_page(user, live_sources(monitor, FakeCommands()), clock)
+    clock.now += 1.9
+    page.refresh()
+    await user.should_not_see(SILENCE)
+    clock.now += 0.2
+    page.refresh()
+    await user.should_see(f"{SILENCE} 2 s")
+    await user.should_not_see("connection")
+
+
+async def test_the_silence_warning_clears_when_telemetry_resumes(
+    user: User,
+) -> None:
+    monitor = fed(STALL_LINES)
+    clock = FakeClock()
+    page = await open_page(user, live_sources(monitor, FakeCommands()), clock)
+    clock.now += 5.0
+    page.refresh()
+    await user.should_see(SILENCE)
+    monitor.on_line("V,1,1,2000,3,0.50000,-0.80000,9.70000", 0.0)
+    page.refresh()
+    await user.should_not_see(SILENCE)
+    clock.now += 1.9
+    page.refresh()
+    await user.should_not_see(SILENCE)
+
+
+async def test_the_silence_warning_clears_when_only_another_sensor_resumes(
+    user: User,
+) -> None:
+    monitor = fed(STALL_LINES)
+    clock = FakeClock()
+    page = await open_page(user, live_sources(monitor, FakeCommands()), clock)
+    clock.now += 5.0
+    page.refresh()
+    await user.should_see("No sensor data for 5 s")
+    monitor.on_line("V,3,1,2000,3,-26.00000,-39.00000,-50.00000", 0.0)
+    page.refresh()
+    await user.should_not_see(SILENCE)
+
+
+async def test_the_silence_warning_clears_on_a_sample_that_steps_back(
+    user: User,
+) -> None:
+    # After a hub restart a sensor's event time and sequence start again.
+    monitor = fed(STALL_LINES)
+    clock = FakeClock()
+    page = await open_page(user, live_sources(monitor, FakeCommands()), clock)
+    clock.now += 5.0
+    page.refresh()
+    await user.should_see(SILENCE)
+    monitor.on_line("V,1,0,500,3,0.50000,-0.80000,9.70000", 0.0)
+    page.refresh()
+    await user.should_not_see(SILENCE)
+
+
+async def test_the_silence_warning_clears_on_a_new_sequence_at_the_same_time(
+    user: User,
+) -> None:
+    monitor = fed(STALL_LINES)
+    clock = FakeClock()
+    page = await open_page(user, live_sources(monitor, FakeCommands()), clock)
+    clock.now += 5.0
+    page.refresh()
+    await user.should_see(SILENCE)
+    monitor.on_line("V,1,1,1000,3,0.50000,-0.80000,9.70000", 0.0)
+    page.refresh()
+    await user.should_not_see(SILENCE)
+
+
+async def test_the_silence_warning_counts_from_the_enable_without_telemetry(
+    user: User,
+) -> None:
+    # The bench's replies continue and no sensor line ever arrives.
+    monitor = fed(SILENCE_LINES)
+    clock = FakeClock()
+    page = await open_page(user, live_sources(monitor, FakeCommands()), clock)
+    clock.now += 1.9
+    page.refresh()
+    await user.should_not_see(SILENCE)
+    monitor.on_line(SILENCE_LINES[0], 0.0)
+    clock.now += 0.2
+    page.refresh()
+    await user.should_see(SILENCE)
+
+
+async def test_the_silence_warning_needs_an_enabled_sensor(user: User) -> None:
+    commands = FakeCommands()
+    commands.enabled = frozenset()
+    clock = FakeClock()
+    page = await open_page(user, live_sources(fed(SILENCE_LINES), commands), clock)
+    clock.now += 60.0
+    page.refresh()
+    await user.should_not_see(SILENCE)
+    commands.enabled = frozenset({0x05})
+    page.refresh()
+    await user.should_not_see(SILENCE)
+    clock.now += 2.5
+    page.refresh()
+    await user.should_see(SILENCE)
+
+
+async def test_the_silence_warning_needs_a_live_command_path(user: User) -> None:
+    commands = FakeCommands()
+    commands.phase = Phase.CONNECTING
+    clock = FakeClock()
+    page = await open_page(user, live_sources(fed(STALL_LINES), commands), clock)
+    clock.now += 60.0
+    page.refresh()
+    await user.should_not_see(SILENCE)
+
+
+async def test_a_slow_commanded_interval_raises_the_silence_limit(
+    user: User,
+) -> None:
+    commands = FakeCommands()
+    commands.commanded = {0x05: 5_000_000}
+    clock = FakeClock()
+    page = await open_page(user, live_sources(fed(STALL_LINES), commands), clock)
+    clock.now += 9.5
+    page.refresh()
+    await user.should_not_see(SILENCE)
+    clock.now += 1.0
+    page.refresh()
+    await user.should_see(SILENCE)
+
+
+async def test_a_replay_never_shows_the_silence_warning(user: User) -> None:
+    clock = FakeClock()
+    page = await open_page(user, replay_sources(fed(STALL_LINES)), clock)
+    clock.now += 600.0
+    page.refresh()
+    await user.should_not_see(SILENCE)

@@ -10,8 +10,9 @@ file came from.
 
 from pathlib import Path
 
+from pico_gui_bno085.model import Model
 from pico_gui_bno085.monitor import Monitor
-from pico_gui_bno085.protocol import Reply
+from pico_gui_bno085.protocol import CalibrationStatus, Reply
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 LINES = (DATA / "hub-reset-excerpt.txt").read_text(encoding="ascii").splitlines()
@@ -69,3 +70,15 @@ def test_the_figures_stay_consistent_across_the_restart() -> None:
         assert figures.clock_faults == 0, stats.sensor
         assert figures.timestamps.monotonic, stats.sensor
         assert figures.rate_hz > 0.0, stats.sensor
+
+
+def test_the_restart_clears_a_calibration_status_read_earlier() -> None:
+    model = Model()
+    model.feed(
+        CalibrationStatus(0, 1, 1, 1, 0, 0),
+        "# cal status=0 accel=1 gyro=1 mag=1 planar=0 table=0",
+    )
+    monitor = Monitor(model)
+    for line in LINES:
+        monitor.on_line(line, 0.0)
+    assert monitor.snapshot().calibration is None

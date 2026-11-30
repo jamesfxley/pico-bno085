@@ -414,7 +414,7 @@ def controller_text(state: ControllerState) -> str:
 def calibration_text(calibration: CalibrationStatus | None) -> str:
     """Return the decoded state of the last `# cal` line."""
     if calibration is None:
-        return "no calibration response yet"
+        return "no calibration response since the hub last became ready"
     routines = "; ".join(
         f"{name} {'on' if flag else 'off'}"
         for name, flag in (

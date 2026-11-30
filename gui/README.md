@@ -214,7 +214,12 @@ hub's counters may have reset.
 
 The Calibration tab shows the last `# cal` response decoded
 per LP-7, with the status and each routine's state, and the last command
-response line as it was received. The tare controls take the axes, 7 for
+response line as it was received. A `# ready` line clears the decoded response,
+which then reads "no calibration response since the hub last became ready",
+because the hub's calibration settings, the routines switched on, do not
+persist across a reset (1000-3927 §3.1.1). Read calibration state fills the
+response again.
+The tare controls take the axes, 7 for
 X, Y and Z or 4 for Z alone, and the basis, the rotation vector the tare is
 taken against: rotation, game rotation, geomagnetic rotation,
 gyro-integrated rotation, ARVR-stabilised rotation or ARVR-stabilised game

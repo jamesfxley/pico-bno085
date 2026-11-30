@@ -104,6 +104,11 @@ class Model:
             self._last_reply = line
             if line.word in _RESTART_WORDS:
                 self._restart_pending = set(self._tracks)
+            if line.word == "ready":
+                # The hub's calibration settings do not persist across a
+                # reset (1000-3927 §3.1.1), so the last `# cal` status no
+                # longer describes the hub.
+                self._calibration = None
         if isinstance(line, CalibrationStatus):
             self._calibration = line
         if isinstance(line, _RESPONSE_RECORDS):

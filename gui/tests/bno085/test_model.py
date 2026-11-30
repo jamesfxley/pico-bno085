@@ -220,3 +220,18 @@ def test_a_model_needs_a_positive_capacity_and_window() -> None:
         Model(capacity=0)
     with pytest.raises(ValueError, match="positive"):
         Model(window_us=0)
+
+
+def test_a_ready_line_clears_the_stored_calibration_status() -> None:
+    """The hub's calibration settings do not persist across a reset."""
+    model = Model()
+    status = CalibrationStatus(0, 1, 1, 1, 0, 0)
+    model.feed(status, "# cal status=0 accel=1 gyro=1 mag=1 planar=0 table=0")
+    assert model.snapshot().calibration == status
+    model.feed(Reply("run", (), {"ms": "1000"}), "# run 1000")
+    assert model.snapshot().calibration == status
+    model.feed(Reply("ready", (), {}), "# ready")
+    assert model.snapshot().calibration is None
+    # A response after the restart is shown again.
+    model.feed(status, "# cal status=0 accel=1 gyro=1 mag=1 planar=0 table=0")
+    assert model.snapshot().calibration == status

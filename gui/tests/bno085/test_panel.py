@@ -166,7 +166,10 @@ def test_the_calibration_line_decodes_the_cal_response() -> None:
         "status 0 (0 is success); accelerometer on; gyroscope on; "
         "magnetometer off; planar accelerometer off; on-table off"
     )
-    assert calibration_text(None) == "no calibration response yet"
+    assert (
+        calibration_text(None)
+        == "no calibration response since the hub last became ready"
+    )
 
 
 def test_the_response_line_is_shown_as_received() -> None:

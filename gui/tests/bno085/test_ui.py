@@ -959,3 +959,30 @@ async def test_selecting_a_tab_reaches_its_controls(user: User) -> None:
     page.sensor_choice.value = 0x05
     user.find(kind=ui.button, marker="enable").click()
     assert commands.submitted[-1] == cfg(0x05, 10_000)
+
+
+def replay_sources(monitor: Monitor) -> Sources:
+    return Sources(
+        label="replay session.txt",
+        status=lambda: Status(State.ENDED, "", 100, 0),
+        snapshot=monitor.snapshot,
+        history=monitor.history,
+        tick=lambda: None,
+        commands=None,
+        replay=FakeReplay().surface(),
+        recording=None,
+    )
+
+
+async def test_a_hub_restart_clears_the_calibration_state_on_the_page(
+    user: User,
+) -> None:
+    monitor = fed(
+        (
+            "# cal status=0 accel=1 gyro=1 mag=1 planar=0 table=0",
+            "# ready",
+        ),
+    )
+    await open_page(user, replay_sources(monitor))
+    await user.should_see("no calibration response since the hub last became ready")
+    await user.should_not_see("accelerometer on")

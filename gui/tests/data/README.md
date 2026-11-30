@@ -35,3 +35,13 @@ The parity test itself runs this package's model over the same lines and
 compares the two results. The figures are committed with the test as
 constants. The harness is not part of this package, so no code here
 recomputes them; a reader reproduces them by the steps above.
+
+`hub-reset-excerpt.txt` is one bench `run` recorded from a board through the
+GUI, in which the hub reset and the driver re-enabled the sensors. It is a
+contiguous stretch of one recording, kept whole: the `# run` line, 450
+gyro-integrated rotation vector lines streamed alone, the driver's two
+firmware log lines for the reset, the `# ready` line, the first lines of all
+six sensors resuming, the `# stats` line and the closing `# done` line. The
+two log lines carry terminal colour escape bytes, which the parser refuses as
+lines outside the protocol. The `# done` count of 493 equals the telemetry
+lines present.

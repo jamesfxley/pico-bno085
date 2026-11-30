@@ -1,15 +1,26 @@
 # SPDX-License-Identifier: MIT
+from pathlib import Path
+
 import pytest
 
 from pico_gui_bno085.model import DEFAULT_CAPACITY, Model
 from pico_gui_bno085.protocol import (
     CalibrationStatus,
     Kind,
+    ProtocolError,
     RawResponse,
     Reply,
     Telemetry,
+    parse_line,
 )
-from pico_gui_bno085.stats import Timestamps
+from pico_gui_bno085.stats import CLOCK_SKEW_US, Timestamps
+
+# This oracle's epoch rule is deliberately looser than the model's
+# CLOCK_SKEW_US, so it does not repeat the rule under test. The fixtures'
+# clock restarts step back by far more than this; their skew between sensors
+# does not.
+EPOCH_STEP_US = 1_000_000
+DATA = Path(__file__).resolve().parent.parent / "data"
 
 
 def sample(
@@ -71,6 +82,40 @@ def test_a_sensor_that_stops_keeps_its_last_rate() -> None:
     for seq in range(3):
         model.feed(sample(seq=seq, time_us=seq * 10_000), "")
     assert model.snapshot().sensors[0].figures.rate_hz == 100.0
+
+
+def test_a_sensor_that_stops_while_others_go_on_shows_no_samples() -> None:
+    model = Model(window_us=20_000)
+    model.feed(sample(sensor=1, time_us=0), "")
+    for seq in range(4):
+        model.feed(sample(sensor=2, seq=seq, time_us=seq * 10_000), "")
+    counts = {s.sensor: s.figures.count for s in model.snapshot().sensors}
+    assert counts == {1: 0, 2: 3}
+
+
+def test_a_sample_a_little_behind_the_newest_leaves_the_others_alone() -> None:
+    model = Model(window_us=1_000_000)
+    model.feed(sample(sensor=1, seq=0, time_us=9_000), "")
+    model.feed(sample(sensor=1, seq=1, time_us=10_000), "")
+    model.feed(sample(sensor=2, seq=0, time_us=9_000), "")
+    counts = {s.sensor: s.figures.count for s in model.snapshot().sensors}
+    assert counts == {1: 2, 2: 1}
+
+
+def test_a_step_back_of_the_skew_limit_is_a_restart() -> None:
+    model = Model(window_us=1_000_000)
+    model.feed(sample(sensor=1, time_us=100_000), "")
+    model.feed(sample(sensor=2, time_us=100_000 - CLOCK_SKEW_US), "")
+    counts = {s.sensor: s.figures.count for s in model.snapshot().sensors}
+    assert counts == {1: 0, 2: 1}
+
+
+def test_a_sensor_from_before_a_restart_shows_no_samples() -> None:
+    model = Model(window_us=1_000_000)
+    model.feed(sample(sensor=1, time_us=3_600_000_000), "")
+    model.feed(sample(sensor=2, time_us=1_000), "")
+    counts = {s.sensor: s.figures.count for s in model.snapshot().sensors}
+    assert counts == {1: 0, 2: 1}
 
 
 def test_the_window_drops_the_samples_the_window_passes() -> None:
@@ -220,3 +265,50 @@ def test_a_model_needs_a_positive_capacity_and_window() -> None:
         Model(capacity=0)
     with pytest.raises(ValueError, match="positive"):
         Model(window_us=0)
+
+
+def test_a_ready_line_clears_the_stored_calibration_status() -> None:
+    """The hub's calibration settings do not persist across a reset."""
+    model = Model()
+    status = CalibrationStatus(0, 1, 1, 1, 0, 0)
+    model.feed(status, "# cal status=0 accel=1 gyro=1 mag=1 planar=0 table=0")
+    assert model.snapshot().calibration == status
+    model.feed(Reply("run", (), {"ms": "1000"}), "# run 1000")
+    assert model.snapshot().calibration == status
+    model.feed(Reply("ready", (), {}), "# ready")
+    assert model.snapshot().calibration is None
+    # A response after the restart is shown again.
+    model.feed(status, "# cal status=0 accel=1 gyro=1 mag=1 planar=0 table=0")
+    assert model.snapshot().calibration == status
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    ["session.txt", "bench-excerpt.txt", "hub-reset-excerpt.txt"],
+)
+def test_a_sensor_with_a_sample_in_the_window_always_shows_it(fixture: str) -> None:
+    window_us = 20_000
+    model = Model(window_us=window_us)
+    newest: dict[int, int] = {}
+    clock: int | None = None
+    checked = 0
+    for text in (DATA / fixture).read_text(encoding="ascii").splitlines():
+        try:
+            line = parse_line(text)
+        except ProtocolError:
+            continue
+        model.feed(line, text)
+        if not isinstance(line, Telemetry):
+            continue
+        t = line.time_us
+        if clock is not None and clock - t >= EPOCH_STEP_US:
+            newest.clear()
+        if clock is None or t >= clock or clock - t >= EPOCH_STEP_US:
+            clock = t
+        newest[line.sensor] = max(newest.get(line.sensor, t), t)
+        counts = {s.sensor: s.figures.count for s in model.snapshot().sensors}
+        for sensor, last in newest.items():
+            if 0 <= clock - last < window_us:
+                checked += 1
+                assert counts[sensor] > 0, (fixture, text, sensor)
+    assert checked > 0

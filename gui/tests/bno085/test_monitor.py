@@ -55,8 +55,18 @@ def test_a_recorded_session_replays_into_the_model() -> None:
         41,
         42,
     ]
-    by_sensor = {stats.sensor: stats for stats in snapshot.sensors}
-    # The GIRV report has no sequence field, so its line is not a gap source.
-    assert by_sensor[42].figures.missing == 0
-    assert by_sensor[42].figures.count > 1
+    assert len(monitor.history(42)) > 1
     assert snapshot.replies >= 8
+
+
+def test_the_girv_report_is_not_a_gap_source() -> None:
+    # The first run of `session.txt` ends at its first `# done` line, with
+    # sensor 0x2A streaming. Its report has no sequence field.
+    monitor = Monitor()
+    for line in DATA.read_text(encoding="ascii").splitlines():
+        monitor.on_line(line, 0.0)
+        if line.startswith("# done"):
+            break
+    by_sensor = {stats.sensor: stats for stats in monitor.snapshot().sensors}
+    assert by_sensor[0x2A].figures.count > 1
+    assert by_sensor[0x2A].figures.missing == 0

@@ -160,13 +160,54 @@ def test_the_commander_line_names_the_phase_and_the_detail() -> None:
     assert "refused" in text
 
 
+def run_state(in_flight: str | None, detail: str = "") -> ControllerState:
+    return ControllerState(
+        Phase.LIVE,
+        True,
+        True,
+        frozenset({5}),
+        {5: 10_000},
+        detail,
+        in_flight,
+        0,
+    )
+
+
+def test_the_routine_run_renewal_is_not_shown_as_awaited() -> None:
+    assert controller_text(run_state("run 1000")) == "commands: live"
+
+
+def test_a_command_other_than_the_run_renewal_is_shown_as_awaited() -> None:
+    text = controller_text(run_state("tare 7 0"))
+    assert text == "commands: live, awaiting the reply to 'tare 7 0'"
+
+
+def test_an_empty_or_blank_command_in_flight_is_not_a_run_renewal() -> None:
+    assert controller_text(run_state("")) == "commands: live, awaiting the reply to ''"
+    assert controller_text(run_state("  ")).startswith("commands: live, awaiting")
+
+
+def test_a_failed_run_still_shows_through_the_detail() -> None:
+    refused = controller_text(
+        run_state(None, "'run 1000' was refused: # err not_ready"),
+    )
+    assert refused.endswith("'run 1000' was refused: # err not_ready")
+    timed_out = controller_text(
+        run_state(None, "the run ended without its done line; restarted"),
+    )
+    assert "without its done line" in timed_out
+
+
 def test_the_calibration_line_decodes_the_cal_response() -> None:
     text = calibration_text(CalibrationStatus(0, 1, 1, 0, 0, 0))
     assert text == (
         "status 0 (0 is success); accelerometer on; gyroscope on; "
         "magnetometer off; planar accelerometer off; on-table off"
     )
-    assert calibration_text(None) == "no calibration response yet"
+    assert (
+        calibration_text(None)
+        == "no calibration response since the hub last became ready"
+    )
 
 
 def test_the_response_line_is_shown_as_received() -> None:

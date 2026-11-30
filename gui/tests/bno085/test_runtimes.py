@@ -298,8 +298,61 @@ def test_the_refusal_message_is_cleared_by_stop(tmp_path: Path) -> None:
     control.start()
     control.start()
     assert control.surface().failure() == "a recording is already active; stop it first"
-    # Stopping the recording clears the refusal, so the state line does not
+    # Stopping the recording replaces the refusal, so the state line does not
     # keep showing a message about a recording that no longer runs.
     control.stop()
-    assert control.surface().failure() == ""
+    assert control.surface().failure().startswith("recording saved to ")
     assert control.surface().active() is False
+
+
+def test_stopping_a_recording_names_the_file_and_counts_its_lines(
+    tmp_path: Path,
+) -> None:
+    control = RecorderControl(tmp_path)
+    control.start()
+    for line in ("# ready", "E,5,0,100,3", "E,5,1,200,3"):
+        control.slot.write(line)
+    control.stop()
+    surface = control.surface()
+    assert not surface.active()
+    assert surface.failure() == f"recording saved to {surface.name()}: 3 lines"
+    # The note stays until the next recording starts.
+    control.stop()
+    assert surface.failure() == f"recording saved to {surface.name()}: 3 lines"
+    control.start()
+    assert surface.failure() == ""
+    control.stop()
+    assert surface.failure() == f"recording saved to {surface.name()}: 0 lines"
+
+
+def test_a_recording_of_one_line_says_line_in_the_singular(tmp_path: Path) -> None:
+    control = RecorderControl(tmp_path)
+    control.start()
+    control.slot.write("# ready")
+    control.stop()
+    assert control.surface().failure().endswith(": 1 line")
+
+
+def test_a_recording_that_cannot_be_counted_says_so(tmp_path: Path) -> None:
+    control = RecorderControl(tmp_path)
+    control.start()
+    name = control.surface().name()
+    control.slot.write("# ready")
+    (tmp_path / name).unlink()
+    control.stop()
+    failure = control.surface().failure()
+    assert failure.startswith(f"recording stopped; cannot count the lines of {name}")
+
+
+def test_the_lines_of_a_recording_longer_than_a_chunk_are_counted(
+    tmp_path: Path,
+) -> None:
+    control = RecorderControl(tmp_path)
+    control.start()
+    line = "E,5,0,100,3"
+    # The text is longer than the 1 MiB the count reads at a time.
+    lines = (1 << 20) // (len(line) + 1) + 10
+    for _ in range(lines):
+        control.slot.write(line)
+    control.stop()
+    assert control.surface().failure().endswith(f": {lines} lines")

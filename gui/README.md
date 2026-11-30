@@ -109,7 +109,9 @@ controller sends `run 1000` again after each `# done`. The one-second run
 length bounds how long telemetry keeps flowing after the last sensor is
 disabled, and how long the stream stays silent after a lost `# done` line,
 the run length plus a two-second grace, before the controller sends another
-run.
+run. The command-path line does not show the reply awaited to this routine
+`run`; a `run` that is refused, gets no reply or ends without its done line
+appears in the line's detail.
 
 Every command line is validated before it is sent: ASCII, at most 64
 characters, ending in one line feed (LP-1). An interval or a duration the
@@ -139,6 +141,17 @@ count and any line dropped for being too long. The line under the header
 shows the command path: the phase, the reply being waited for, the queue
 depth and the last refusal, timeout or restart.
 
+Under that line a warning in red reads "No sensor data for" a number of
+seconds. It shows when the command path is live, this session has enabled a
+sensor and the host has seen no new sensor line for longer than twice the
+bench's one-second `run` renewal, 2 s, or twice the slowest report interval
+commanded for an enabled sensor if that is longer. It counts from the last new
+sensor line, or from the moment the first sensor was enabled or the path
+became live. The replies of the bench do not reset it, and nor does a line
+that exactly repeats a sensor's latest event time and sequence number. It
+states how long the sensor data has been absent and asserts no cause. It
+clears at the next sensor line, and a replay never shows it.
+
 The Sensors tab shows a table that lists each sensor that has reported, with the
 state the session commanded, the commanded rate beside the delivered rate, the
 sample count of the window and the latest accuracy as its LP-4 name. The G line
@@ -164,7 +177,9 @@ the sensor to enable. The view draws the device frame of LP-6 — X to the
 right, Y along the face, Z out of the front face — on the scene's own
 X, Y and Z. LP-6 does not confirm the direction of the rotation the
 quaternion expresses or the axes of its reference frame, so the board may
-show the inverse orientation.
+show the inverse orientation. The drawn board is a schematic box, long along X
+and short along Y; it stands for no particular breakout, so the axis arrows, not
+the outline, are the reference.
 
 The Euler readouts show the selected source's angles in degrees as
 intrinsic Z-Y′-X″ angles: yaw about Z, then pitch about the new Y, then
@@ -190,15 +205,19 @@ Only a backward step of the event time of 400 µs or more starts a fresh window
 or counts as a fault; PR-3 allows smaller steps, which stay inversions. An
 unflagged step of that size is a reconstruction fault under PR-3: the health
 table's clock-faults column adds one, the window starts afresh, and the count
-outlives the window. A step at the first sample after a `# ready` or `# run`
-line is taken as a restart and not counted; this flag is the GUI's rule, not
-PR-3's, so it hides a real backward step that happens to fall there, and a
-recording that joins two passes without one of those lines between them counts
-one fault per sensor at the join. A replay Restart reads the recording into a
-new model, so its second pass starts with empty figures. The board view, the
-readouts and the tables follow the page refresh, at most 30 times a second; a
-table, the board's rotation and every text are sent to the browser only when
-their content changed since the last refresh.
+outlives the window. Each sensor counts the step at its own next sample, unless
+the step is 10 ms or more: the page's clock then follows it, and at the next
+refresh the window of every sensor that has not reported since the step is
+cleared without counting, so only the sensors that have reported since the
+step, before that refresh, count the fault. A step at the first sample after a
+`# ready` or `# run` line is taken as a restart and not counted; this flag is
+the GUI's rule, not PR-3's, so it hides a real backward step that happens to
+fall there, and a recording that joins two passes without one of those lines
+between them counts one fault per sensor at the join. A replay Restart reads the
+recording into a new model, so its second pass starts with empty figures. The
+board view, the readouts and the tables follow the page refresh, at most 30
+times a second; a table, the board's rotation and every text are sent to the
+browser only when their content changed since the last refresh.
 
 The Health tab shows the stream health table. For each sensor, over a rolling
 two-second window of event time, it gives the delivered rate, the missing and
@@ -212,18 +231,37 @@ The G line's sequence is a placeholder, so it is left out of the gap counts,
 and nothing is compared across a `# ready` or `# run` boundary, where the
 hub's counters may have reset.
 
-The Calibration tab shows the last `# cal` response decoded
-per LP-7, with the status and each routine's state, and the last command
-response line as it was received. The tare controls take the axes, 7 for
-X, Y and Z or 4 for Z alone, and the basis, the rotation vector the tare is
-taken against: rotation, game rotation, geomagnetic rotation,
-gyro-integrated rotation, ARVR-stabilised rotation or ARVR-stabilised game
-rotation (1000-3625 §6.4.3.1). The tare response is shown as received; the
-layout of its bytes is UNCONFIRMED (LP-7, FW-2). Calibrate sends
-`cal <accel> <gyro> <mag>` from the three switches and also turns the
-planar-accelerometer and on-table routines off (1000-3625 §6.4.6.1); Read
-calibration state sends `calget` and the response is decoded like any
-`# cal` line.
+The Calibration tab shows the current accuracy of the accelerometer, gyroscope
+and magnetometer (unreliable, low, medium or high, 1000-3927 §3.1.5), the last
+`# cal` response decoded per LP-7, with the status and each routine's state, and
+the last command response line as it was received. When every sensor whose
+switch is on reports high accuracy, one more line names them and says that the
+hub reports it. The gyroscope switch starts off, so the line covers the
+accelerometer and the magnetometer until the gyroscope is switched on; with no
+switch on there is no line. The line goes when any of those sensors falls below
+high or stops reporting. A sensor stops reporting when it has no sample in the
+Sensors table's window, which ends at the newest event time of any sensor, so
+the page cannot tell from the window when every sensor stops at once. Event
+times of different sensors are not in order on the wire, so a sensor up to 10 ms
+ahead of that time is skew and stays; a larger step back is read as a clock
+restart. The page does not say that calibration is finished, because the
+accuracy is the hub's current estimate and can fall again.
+A `# ready` line clears the decoded response, which then reads "no calibration
+response since the hub last became ready", because the hub's calibration
+settings, the routines switched on, do not persist across a reset (1000-3927
+§3.1.1). Read calibration state fills the response again. The tab also gives the
+calibration procedure of 1000-3927 §3.2 for each sensor. The gyroscope switch
+starts off: gyroscope calibration needs the tremor of a hand and can cause drift
+without it (§3.1.3), so a board on a bench should leave it off. The tare
+controls take the axes, 7 for X, Y and Z or 4 for Z alone, and the basis, the
+rotation vector the tare is taken against: rotation, game rotation, geomagnetic
+rotation, gyro-integrated rotation, ARVR-stabilised rotation or ARVR-stabilised
+game rotation (1000-3625 §6.4.3.1). The tare response is shown as received; the
+layout of its bytes is UNCONFIRMED (LP-7, FW-2). Calibrate sends `cal <accel>
+<gyro> <mag>` from the three switches, of which the gyroscope starts off, and
+also turns the planar-accelerometer and on-table routines off (1000-3625
+§6.4.6.1); Read calibration state sends `calget` and the response is decoded
+like any `# cal` line.
 
 Commands the panels do not offer: `info`, which prints the constants the bench
 harness needs and has no use in a panel, `stat` and `heap`, read-only reports a
@@ -236,9 +274,10 @@ The Recording tab appears when the launcher was given `--record-dir`. Start
 opens a file whose name is generated from the time, so no name is typed into the
 browser, and shows the file being written; while a recording runs, Start is
 disabled and a direct call to it refuses with the panel's message. Stop closes
-it and waits for a write in progress, so a stalled disk delays it. A recording
-that cannot be written, for instance on a full disk, is noted in the panel and
-the session keeps reading.
+it and waits for a write in progress, so a stalled disk delays it. The tab then
+names the file written and the number of lines it holds, until the next
+recording starts. A recording that cannot be written, for instance on a full
+disk, is noted in the panel and the session keeps reading.
 
 The Replay tab appears for `--replay`. It shows the fraction of the recording
 the pass has read, Hold pauses the pass where it stands, Resume continues it,

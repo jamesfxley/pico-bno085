@@ -15,6 +15,7 @@ from pico_gui_bno085.protocol import (
     Telemetry,
 )
 from pico_gui_bno085.stats import (
+    CLOCK_SKEW_US,
     DEFAULT_WINDOW_US,
     Figures,
     Sample,
@@ -88,6 +89,7 @@ class Model:
         self._window_us = window_us
         self._tracks: dict[int, _Track] = {}
         self._restart_pending: set[int] = set()
+        self._clock_us: int | None = None
         self._replies = 0
         self._rejected = 0
         self._last_reply: Reply | None = None
@@ -131,9 +133,14 @@ class Model:
 
         `commanded` maps a sensor to the report interval this session asked
         for with `cfg`; a sensor absent from it takes the median observed
-        interval as its nominal.
+        interval as its nominal. Each sensor's window ends at the newest event
+        time of any sensor, so a sensor that stopped reporting shows no
+        samples.
         """
         wanted: Mapping[int, int] = {} if commanded is None else commanded
+        if self._clock_us is not None:
+            for track in self._tracks.values():
+                track.window.advance(self._clock_us)
         sensors = tuple(
             SensorStats(
                 sensor,
@@ -160,6 +167,16 @@ class Model:
         if restart:
             self._restart_pending.discard(sample.sensor)
         track.latest = sample
+        # The event times of different sensors are not monotone, so a sample
+        # a little behind the clock leaves it; a step back of CLOCK_SKEW_US
+        # or more is a clock restart.
+        clock = self._clock_us
+        if (
+            clock is None
+            or sample.time_us >= clock
+            or clock - sample.time_us >= CLOCK_SKEW_US
+        ):
+            self._clock_us = sample.time_us
         track.history.append(sample)
         # The G line's report has no sequence or status field
         # (1000-3625 §6.5.44.2), so its sequence and accuracy are

@@ -101,14 +101,48 @@ _NO_ORIENTATION = "the latest sample carries no orientation"
 
 # The device axes of the board view (LP-6 frames: X to the right, Y along
 # the face, Z out of the front face), drawn from the board's centre along
-# each face. The colours follow the scene's own axes helper: X red, Y
+# each face. The outline is schematic and the arrows are the reference: the
+# box is long along X and short along Y, and stands for no particular
+# breakout. The colours follow the scene's own axes helper: X red, Y
 # green, Z blue.
 _BOARD_AXES = (
-    ((1.3, 0.0, 0.0), "X", "#e74c3c"),
-    ((0.0, 1.8, 0.0), "Y", "#2ecc71"),
+    ((1.8, 0.0, 0.0), "X", "#e74c3c"),
+    ((0.0, 1.3, 0.0), "Y", "#2ecc71"),
     ((0.0, 0.0, 1.0), "Z", "#3498db"),
 )
 _BOARD_COLOUR = "#5b6770"
+
+# The calibration procedure of 1000-3927 §3.2 (Figure 3-2), one line per
+# sensor, and the sensors whose accuracy the tab reports (§3.1.5).
+_CALIBRATION_PROCEDURE = (
+    (
+        "Accelerometer: hold the board still in four to six different "
+        "orientations, about 1 s in each."
+    ),
+    "Gyroscope: set the board down on a stationary surface for about 2 to 3 s.",
+    (
+        "Magnetometer: turn the board about 180 degrees and back on each of "
+        "roll, pitch and yaw, taking about 2 s on each."
+    ),
+)
+_CALIBRATION_ACCURACY_NOTE = (
+    "The accuracy shown is the hub's current estimate for each sensor, as "
+    "the latest sample reports it. It is not progress through the procedure "
+    "and it can fall again, so the hub does not say when calibration is "
+    "finished. The calibration settings, the routines switched on, do not "
+    "survive a hub reset (1000-3927 §3.1.1), so read the calibration state "
+    "again after one."
+)
+_CALIBRATION_GYROSCOPE_CAUTION = (
+    "Gyroscope calibration needs the tremor of a hand and can cause drift "
+    "without it (1000-3927 §3.1.3); a board on a bench should leave it off."
+)
+_HIGH_ACCURACY = 3
+_CALIBRATED_SENSORS = (
+    (0x01, "accelerometer"),
+    (0x02, "gyroscope"),
+    (0x03, "magnetometer"),
+)
 _SCENE_WIDTH_PX = 340
 # A card pads its content on both sides by NiceGUI's default padding.
 _ORIENTATION_CARD_STYLE = (
@@ -399,16 +433,77 @@ def health_rows(snapshot: Snapshot) -> list[dict[str, str | int]]:
     return rows
 
 
+def _is_run_renewal(line: str) -> bool:
+    """Whether `line` is the `run` the controller renews every second.
+
+    Its reply is awaited most of the time, so it shows nothing; a refusal,
+    a timeout or a missing done line reaches the detail instead.
+    """
+    return line.split(maxsplit=1)[:1] == ["run"]
+
+
 def controller_text(state: ControllerState) -> str:
     """Return the one-line state of the command path."""
     text = f"commands: {state.phase.value}"
-    if state.in_flight is not None:
+    if state.in_flight is not None and not _is_run_renewal(state.in_flight):
         text += f", awaiting the reply to '{state.in_flight}'"
     if state.queued:
         text += f", {state.queued} queued"
     if state.detail:
         text += f"; {state.detail}"
     return text
+
+
+def _reporting(snapshot: Snapshot) -> dict[int, SensorStats]:
+    """Return the sensors with a sample in the stream window, by number.
+
+    This is the window behind the Sensors table's count; a sensor with none
+    is not reporting now, whatever its last sample said.
+    """
+    return {
+        stats.sensor: stats for stats in snapshot.sensors if stats.figures.count > 0
+    }
+
+
+def _calibration_accuracy_text(snapshot: Snapshot) -> str:
+    """Return the current accuracy of the three calibrated sensors."""
+    by_sensor = _reporting(snapshot)
+    parts = []
+    for sensor, name in _CALIBRATED_SENSORS:
+        stats = by_sensor.get(sensor)
+        parts.append(
+            f"{name} {'not reporting' if stats is None else accuracy_text(stats)}",
+        )
+    return "accuracy: " + "; ".join(parts)
+
+
+def _calibration_high_text(snapshot: Snapshot, switched_on: Container[int]) -> str:
+    """Return the line for the switched-on sensors reporting high, else nothing.
+
+    `switched_on` holds the sensors whose calibration switch is on. The line
+    names them and says what the hub reports now (1000-3927 §3.1.5), not
+    that calibration is finished: the accuracy is an estimate and can fall.
+    A sensor with no sample in the window, or whose latest sample is a G line
+    with a placeholder accuracy, does not count as high; with no switch on
+    there is no line.
+    """
+    by_sensor = _reporting(snapshot)
+    names = []
+    for sensor, name in _CALIBRATED_SENSORS:
+        if sensor not in switched_on:
+            continue
+        stats = by_sensor.get(sensor)
+        if (
+            stats is None
+            or stats.latest.kind is Kind.G
+            or stats.latest.accuracy != _HIGH_ACCURACY
+        ):
+            return ""
+        names.append(name)
+    if not names:
+        return ""
+    listed = " and ".join([", ".join(names[:-1]), names[-1]] if names[1:] else names)
+    return f"the hub reports high accuracy for the {listed}"
 
 
 def calibration_text(calibration: CalibrationStatus | None) -> str:
@@ -447,7 +542,8 @@ def recording_text(active: bool, name: str, message: str) -> str:
     """Return the recording state as one line.
 
     `message` is the control's last word when no recording is running: a
-    refusal to start one that is already active, or the reason one failed.
+    refusal to start one that is already active, the reason one failed, or
+    the note naming the file a finished recording left and its line count.
     """
     if active:
         return f"recording to {name}"
@@ -647,7 +743,7 @@ class Page:
             ui.scene(width=_SCENE_WIDTH_PX, height=280) as scene,
             scene.group() as self.board,
         ):
-            scene.box(2.0, 3.0, 0.3).material(_BOARD_COLOUR)
+            scene.box(3.0, 2.0, 0.3).material(_BOARD_COLOUR)
             for tip, name, colour in _BOARD_AXES:
                 scene.line([0.0, 0.0, 0.0], list(tip)).material(colour)
                 scene.text(
@@ -680,8 +776,16 @@ class Page:
     def _build_calibration(self) -> None:
         """Build the calibration state and the tare and calibrate controls."""
         ui.label("Accuracy and calibration").classes("text-lg")
+        self._calibration_accuracy = ui.label()
+        self._calibration_high = ui.label()
         self.calibration = ui.label()
         self.response = ui.label().classes("text-sm text-grey")
+        ui.label("To calibrate, with the routines switched on:").classes(
+            "text-sm",
+        )
+        for step in _CALIBRATION_PROCEDURE:
+            ui.label(step).classes("text-sm")
+        ui.label(_CALIBRATION_ACCURACY_NOTE).classes("text-sm text-grey")
         with ui.row():
             self.axes = ui.select(
                 options=dict(TARE_AXES_NAMES),
@@ -699,7 +803,7 @@ class Page:
             ).mark("tare")
         with ui.row():
             self.accel = ui.switch("accelerometer", value=True).mark("accel")
-            self.gyro = ui.switch("gyroscope", value=True).mark("gyro")
+            self.gyro = ui.switch("gyroscope", value=False).mark("gyro")
             self.mag = ui.switch("magnetometer", value=True).mark("mag")
             self.calibrate = self._board_control(
                 "Calibrate",
@@ -709,6 +813,7 @@ class Page:
                 "Read calibration state",
                 self._calget_clicked,
             ).mark("calget")
+        ui.label(_CALIBRATION_GYROSCOPE_CAUTION).classes("text-sm")
         ui.label(
             "Calibrate also turns the planar-accelerometer and on-table routines off.",
         ).classes("text-sm text-grey")
@@ -763,6 +868,10 @@ class Page:
             self._health_rows = rows
             self.health.rows = rows
         self._refresh_motion(current)
+        self._calibration_accuracy.set_text(_calibration_accuracy_text(current))
+        self._calibration_high.set_text(
+            _calibration_high_text(current, self._switched_on()),
+        )
         self.calibration.set_text(calibration_text(current.calibration))
         self.response.set_text(response_text(current.response_line))
         if sources.recording is not None:
@@ -770,6 +879,15 @@ class Page:
         if sources.replay is not None:
             self._refresh_replay(sources.replay)
         self.line.update(summary(current))
+
+    def _switched_on(self) -> set[int]:
+        """Return the sensors whose calibration switch is on."""
+        switches = (self.accel, self.gyro, self.mag)
+        return {
+            sensor
+            for (sensor, _), switch in zip(_CALIBRATED_SENSORS, switches, strict=True)
+            if switch.value
+        }
 
     def _show_sensors(self, rows: list[dict[str, str | int]]) -> None:
         """Send the sensors table to the browser only when its rows changed.

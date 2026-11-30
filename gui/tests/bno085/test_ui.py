@@ -125,6 +125,7 @@ class FakeRecording:
     def __init__(self) -> None:
         self.active = False
         self.calls: list[str] = []
+        self.message = ""
 
     def surface(self) -> RecordingSurface:
         return RecordingSurface(
@@ -132,15 +133,17 @@ class FakeRecording:
             stop=self.stop,
             active=lambda: self.active,
             name=lambda: "session-20261125-160000.txt",
-            failure=lambda: "",
+            failure=lambda: self.message,
         )
 
     def start(self) -> None:
         self.active = True
+        self.message = ""
         self.calls.append("start")
 
     def stop(self) -> None:
         self.active = False
+        self.message = "recording saved to session-20261125-160000.txt: 12 lines"
         self.calls.append("stop")
 
 
@@ -319,9 +322,12 @@ async def test_the_calibration_controls_send_the_switches(user: User) -> None:
     await open_page(user, sources)
     user.find(kind=ui.switch, marker="mag").click()
     user.find(kind=ui.button, marker="calibrate").click()
-    assert commands.submitted == [cal(True, True, False)]
+    assert commands.submitted == [cal(True, False, False)]
+    user.find(kind=ui.switch, marker="gyro").click()
+    user.find(kind=ui.button, marker="calibrate").click()
+    assert commands.submitted[-1] == cal(True, True, False)
     user.find(kind=ui.button, marker="calget").click()
-    assert commands.submitted == [cal(True, True, False), calget()]
+    assert commands.submitted[-1] == calget()
 
 
 async def test_the_replay_controls_hold_and_restart(user: User) -> None:
@@ -375,6 +381,15 @@ async def test_the_recording_controls_start_and_stop(user: User) -> None:
     assert recording.calls == ["start", "stop"]
     page.refresh()
     assert start.enabled
+    # After Stop the tab names the file written and its line count, until
+    # the next recording starts.
+    await user.should_see(
+        "recording saved to session-20261125-160000.txt: 12 lines",
+    )
+    user.find(kind=ui.button, marker="record-start").click()
+    page.refresh()
+    await user.should_see("recording to session-20261125-160000.txt")
+    await user.should_not_see("12 lines")
 
 
 async def test_the_retry_control_is_offered_only_while_refused(user: User) -> None:
@@ -974,6 +989,45 @@ def replay_sources(monitor: Monitor) -> Sources:
     )
 
 
+async def test_the_calibration_tab_gives_the_procedure_and_the_accuracy(
+    user: User,
+) -> None:
+    # The first 44 lines of `session.txt` hold the accelerometer, gyroscope
+    # and magnetometer together, with accuracies 2, 0 and 0.
+    lines = (DATA / "session.txt").read_text(encoding="ascii").splitlines()
+    monitor = fed(lines[:44])
+    await open_page(user, replay_sources(monitor))
+    await user.should_see("four to six different orientations")
+    await user.should_see("stationary surface for about 2 to 3 s")
+    await user.should_see("180 degrees and back on each of roll, pitch and yaw")
+    await user.should_see("it can fall again")
+    await user.should_see(
+        "accuracy: accelerometer medium; gyroscope unreliable; magnetometer unreliable",
+    )
+
+
+async def test_a_sensor_out_of_the_window_reads_not_reporting_after_a_replay(
+    user: User,
+) -> None:
+    # At the end of the recording only sensor 5 is in the window.
+    await open_page(user, replay_sources(replayed()))
+    await user.should_see(
+        "accuracy: accelerometer not reporting; gyroscope not reporting; "
+        "magnetometer not reporting",
+    )
+
+
+async def test_the_calibration_accuracy_says_when_a_sensor_is_not_reporting(
+    user: User,
+) -> None:
+    monitor = fed(("Q,5,0,1000000,3,0.24121,-0.03625,0.03137,-0.96930,3.14160",))
+    await open_page(user, replay_sources(monitor))
+    await user.should_see(
+        "accuracy: accelerometer not reporting; gyroscope not reporting; "
+        "magnetometer not reporting",
+    )
+
+
 async def test_a_hub_restart_clears_the_calibration_state_on_the_page(
     user: User,
 ) -> None:
@@ -986,3 +1040,137 @@ async def test_a_hub_restart_clears_the_calibration_state_on_the_page(
     await open_page(user, replay_sources(monitor))
     await user.should_see("no calibration response since the hub last became ready")
     await user.should_not_see("accelerometer on")
+
+
+async def test_the_drawn_board_is_long_along_x(user: User) -> None:
+    monitor = fed(())
+    await open_page(user, replay_sources(monitor))
+    scene = next(iter(user.find(kind=ui.scene).elements))
+    assert isinstance(scene, ui.scene)
+    boxes = [obj.args for obj in scene.objects.values() if obj.type == "box"]
+    assert boxes == [[3.0, 2.0, 0.3]]
+
+
+async def test_the_gyroscope_switch_starts_off_with_the_caution(user: User) -> None:
+    page = await open_page(user, replay_sources(replayed()))
+    assert page.gyro.value is False
+    assert page.accel.value is True
+    assert page.mag.value is True
+    await user.should_see("needs the tremor of a hand and can cause drift")
+    await user.should_see("a board on a bench should leave it off")
+
+
+HIGH_LINE = "the hub reports high accuracy"
+
+
+def calibrated(accuracies: tuple[int, int, int]) -> Monitor:
+    accel, gyro, mag = accuracies
+    return fed(
+        (
+            f"V,1,0,1000,{accel},0.50000,-0.80000,9.70000",
+            f"V,2,0,1000,{gyro},0.00000,0.00000,0.00000",
+            f"V,3,0,1000,{mag},-26.00000,-39.00000,-50.00000",
+        ),
+    )
+
+
+async def test_the_page_says_when_the_switched_on_sensors_report_high(
+    user: User,
+) -> None:
+    # The gyroscope switch starts off, so the line covers the other two.
+    await open_page(user, replay_sources(calibrated((3, 0, 3))))
+    await user.should_see(
+        "the hub reports high accuracy for the accelerometer and magnetometer",
+    )
+
+
+async def test_the_high_line_names_all_three_with_the_gyroscope_on(
+    user: User,
+) -> None:
+    page = await open_page(user, replay_sources(calibrated((3, 3, 3))))
+    page.gyro.value = True
+    page.refresh()
+    await user.should_see(
+        "the hub reports high accuracy for the accelerometer, gyroscope "
+        "and magnetometer",
+    )
+
+
+async def test_the_high_line_goes_when_a_switched_on_sensor_is_below_high(
+    user: User,
+) -> None:
+    page = await open_page(user, replay_sources(calibrated((3, 0, 3))))
+    page.gyro.value = True
+    page.refresh()
+    await user.should_not_see(HIGH_LINE)
+    page.gyro.value = False
+    page.mag.value = False
+    page.refresh()
+    await user.should_see("the hub reports high accuracy for the accelerometer")
+    await user.should_not_see("accelerometer and magnetometer")
+
+
+async def test_the_high_line_goes_when_a_switched_on_sensor_is_not_high(
+    user: User,
+) -> None:
+    await open_page(user, replay_sources(calibrated((3, 3, 2))))
+    await user.should_not_see(HIGH_LINE)
+
+
+async def test_the_high_line_needs_a_switch_on(user: User) -> None:
+    page = await open_page(user, replay_sources(calibrated((3, 3, 3))))
+    for switch in (page.accel, page.gyro, page.mag):
+        switch.value = False
+    page.refresh()
+    await user.should_not_see(HIGH_LINE)
+
+
+async def test_the_high_line_does_not_show_for_a_sensor_that_never_reported(
+    user: User,
+) -> None:
+    monitor = fed(
+        (
+            "V,1,0,1000,3,0.50000,-0.80000,9.70000",
+            "V,2,0,1000,3,0.00000,0.00000,0.00000",
+        ),
+    )
+    await open_page(user, replay_sources(monitor))
+    await user.should_not_see("the hub reports high accuracy")
+
+
+STALL_LINES = (
+    "V,1,0,1000,3,0.50000,-0.80000,9.70000",
+    "V,2,0,1000,3,0.00000,0.00000,0.00000",
+    "V,3,0,1000,3,-26.00000,-39.00000,-50.00000",
+)
+
+
+async def test_the_high_line_goes_when_a_sensor_stops_reporting(
+    user: User,
+) -> None:
+    monitor = fed(STALL_LINES)
+    sources = replay_sources(monitor)
+    page = await open_page(user, sources)
+    page.gyro.value = True
+    page.refresh()
+    await user.should_see(HIGH_LINE)
+    for time_us in (1_000_000, 2_000_000, 3_500_000):
+        for line in (STALL_LINES[0], STALL_LINES[2]):
+            fields = line.split(",")
+            fields[3] = str(time_us)
+            monitor.on_line(",".join(fields), 0.0)
+    await user.should_not_see(HIGH_LINE)
+    await user.should_see("gyroscope not reporting")
+    await user.should_see("accelerometer high")
+
+
+async def test_the_high_line_ignores_a_g_line_as_the_latest_sample(
+    user: User,
+) -> None:
+    monitor = fed(STALL_LINES)
+    monitor.on_line(
+        "G,1,0,1500,3,0.99884,-0.03918,-0.02765,0.00110,0.00879,-0.00293,-0.00488",
+        0.0,
+    )
+    await open_page(user, replay_sources(monitor))
+    await user.should_not_see(HIGH_LINE)

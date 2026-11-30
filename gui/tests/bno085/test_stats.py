@@ -2,6 +2,7 @@
 import pytest
 
 from pico_gui_bno085.stats import (
+    CLOCK_SKEW_US,
     Sample,
     StreamWindow,
     delivered_rate_hz,
@@ -216,3 +217,30 @@ def test_a_window_recomputes_only_when_it_must() -> None:
     assert first is not second
     assert window.figures(5, 10_000) is second
     assert window.figures(5, 20_000) is not second
+
+
+def test_advancing_the_clock_drops_the_samples_it_passes() -> None:
+    window = StreamWindow(window_us=20_000)
+    for time_us in (0, 10_000, 20_000):
+        window.add(sample(time_us, 0))
+    window.advance(35_000)
+    assert window.figures(5, None).count == 1
+    window.advance(60_000)
+    assert window.figures(5, None).count == 0
+
+
+def test_a_sample_leading_the_clock_is_dropped_at_the_skew_limit_only() -> None:
+    window = StreamWindow(window_us=1_000_000)
+    window.add(sample(100_000, 0))
+    window.advance(100_000 - CLOCK_SKEW_US + 1)
+    assert window.figures(5, None).count == 1
+    window.advance(100_000 - CLOCK_SKEW_US)
+    assert window.figures(5, None).count == 0
+
+
+def test_advancing_to_an_earlier_clock_drops_the_older_epoch() -> None:
+    window = StreamWindow(window_us=1_000_000)
+    for time_us in (3_600_000_000, 3_600_010_000):
+        window.add(sample(time_us, 0))
+    window.advance(5_000)
+    assert window.figures(5, None).count == 0

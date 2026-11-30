@@ -98,6 +98,11 @@ def refuse(error: TransportError) -> int:
     return _EXIT_CANNOT_RUN
 
 
+# The recording is counted in chunks this size, so a long one is never held
+# whole in memory.
+_COUNT_CHUNK = 1 << 20
+
+
 class RecorderControl:
     """The record button behind a `--record-dir` directory.
 
@@ -105,7 +110,9 @@ class RecorderControl:
     the file name, so no name is typed into the browser; it refuses, with a
     note the panel shows, while a recording is active. A write failure
     detaches the recorder on the reader thread and shows here through
-    `note_failure`, without ending the session.
+    `note_failure`, without ending the session. `stop` replaces the note with
+    the name of the file written and its line count, which stays until the
+    next `start`.
     """
 
     def __init__(self, directory: Path) -> None:
@@ -136,11 +143,24 @@ class RecorderControl:
         self._name = name
 
     def stop(self) -> None:
-        """Stop writing and close the recording."""
-        self._message = ""
+        """Stop writing, close the recording and name the file it left."""
         recorder = self._slot.detach()
         if recorder is not None:
             recorder.close()
+            self._message = self._written(self._name)
+
+    def _written(self, name: str) -> str:
+        """Say which file a finished recording left and how many lines."""
+        try:
+            with (self._directory / name).open("rb") as file:
+                lines = sum(
+                    chunk.count(b"\n")
+                    for chunk in iter(lambda: file.read(_COUNT_CHUNK), b"")
+                )
+        except OSError as error:
+            return f"recording stopped; cannot count the lines of {name}: {error}"
+        noun = "line" if lines == 1 else "lines"
+        return f"recording saved to {name}: {lines} {noun}"
 
     def note_failure(self, detail: str) -> None:
         """Record a write failure reported from the reader thread."""

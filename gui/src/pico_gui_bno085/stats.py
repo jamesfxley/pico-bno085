@@ -8,7 +8,8 @@ bench harness over one run's events: the rate is the count of intervals
 divided by the span between the first and the last event time, and the
 99th-percentile jitter is taken the same way. The window is event time, so
 a sensor that stops delivering keeps its last figures until newer events
-push the old ones out.
+push the old ones out, either its own or, through `StreamWindow.advance`,
+those of another sensor on the same clock.
 
 The gap count differs from the bench's by design: the bench's counter takes
 a repeated sequence number for 255 lost reports and counts the G line, whose
@@ -26,8 +27,14 @@ from dataclasses import dataclass
 from pico_gui_bno085.protocol import RESTART_STEP_US, SEQUENCE_MODULUS
 
 DEFAULT_WINDOW_US = 2_000_000
+# The event times of different sensors are not monotone on the wire: the
+# recorded fixtures step back by up to 5004 us from one sensor's line to the
+# next. A sensor ahead of the newest event time by less than this is skew;
+# by this or more, its time is from before a clock restart.
+CLOCK_SKEW_US = 10_000
 
 __all__ = (
+    "CLOCK_SKEW_US",
     "DEFAULT_WINDOW_US",
     "Figures",
     "Sample",
@@ -224,6 +231,28 @@ class StreamWindow:
         while self._samples and self._samples[0].time_us < edge:
             self._samples.popleft()
         self._cache = None
+
+    def advance(self, now_us: int) -> None:
+        """Drop the samples that fall outside the window ending at `now_us`.
+
+        `now_us` is the newest event time of any sensor, so a sensor whose
+        reports stopped while others went on empties, and its figures show no
+        samples. A sample that lies `CLOCK_SKEW_US` or more ahead of
+        `now_us` belongs to the clock before a restart and goes too; a
+        smaller lead is the skew between sensors and stays.
+        """
+        samples = self._samples
+        edge = now_us - self._window_us
+        if samples and samples[-1].time_us - now_us >= CLOCK_SKEW_US:
+            samples.clear()
+            self._cache = None
+            return
+        dropped = False
+        while samples and samples[0].time_us < edge:
+            samples.popleft()
+            dropped = True
+        if dropped:
+            self._cache = None
 
     def figures(self, sensor: int, commanded_us: int | None) -> Figures:
         """Return the figures over the retained samples, computed once."""

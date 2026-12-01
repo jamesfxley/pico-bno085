@@ -1,0 +1,472 @@
+# SPDX-License-Identifier: MIT
+"""The guided calibration's flow logic, without the page."""
+
+from pathlib import Path
+
+from pico_gui_bno085._guide import (
+    ACCELEROMETER,
+    GYROSCOPE,
+    HOLD_US,
+    MAGNETOMETER,
+    REPORT_INTERVAL_US,
+    Guide,
+    Result,
+    Save,
+    Stage,
+)
+from pico_gui_bno085.commands import MAX_RATE_HZ, cal, cfg, savedcd
+from pico_gui_bno085.controller import Controller, ControllerState, Phase
+from pico_gui_bno085.monitor import Monitor
+from pico_gui_bno085.protocol import CalibrationStatus, Kind, Telemetry
+
+DATA = Path(__file__).resolve().parent.parent / "data"
+
+
+def routines(accel: bool, gyro: bool, mag: bool) -> CalibrationStatus:
+    """Return the hub's calibration response with these routines on."""
+    return CalibrationStatus(0, int(accel), int(gyro), int(mag), 0, 0)
+
+
+# The hub's response to `cal 1 0 1`.
+ACCEL_MAG = routines(True, False, True)
+
+
+def idle(
+    *,
+    detail: str = "",
+    enabled: frozenset[int] = frozenset({1, 2, 3}),
+    phase: Phase = Phase.LIVE,
+    in_flight: str | None = None,
+    queued: int = 0,
+) -> ControllerState:
+    """Return a controller state with every flow sensor enabled at 100 Hz."""
+    return ControllerState(
+        phase,
+        True,
+        True,
+        enabled,
+        dict.fromkeys(enabled, REPORT_INTERVAL_US),
+        detail,
+        in_flight,
+        queued,
+    )
+
+
+def prepared(accel: bool = True, gyro: bool = False, mag: bool = True) -> Guide:
+    """Return a guide whose preparation every command passed."""
+    guide = Guide()
+    guide.start(accel, gyro, mag)
+    while guide.poll(idle(), routines(accel, gyro, mag)) is not None:
+        pass
+    assert stage_of(guide) is Stage.STEP
+    return guide
+
+
+def stage_of(guide: Guide) -> Stage:
+    """Return the guide's stage, read afresh after each call that moves it."""
+    return guide.stage
+
+
+def save_of(guide: Guide) -> Save:
+    """Return where the guide's save stands, read afresh."""
+    return guide.save
+
+
+def sample(sensor: int, time_us: int, accuracy: int, seq: int = 0) -> Telemetry:
+    return Telemetry(Kind.V, sensor, seq, time_us, accuracy, (0.0, 0.0, 0.0))
+
+
+def samples(sensor: int, accuracy: int, start_us: int, stop_us: int) -> list[Telemetry]:
+    """Return one sample every 10 ms from `start_us` to `stop_us` inclusive."""
+    return [
+        sample(sensor, time_us, accuracy, seq)
+        for seq, time_us in enumerate(range(start_us, stop_us + 1, 10_000))
+    ]
+
+
+def watch(guide: Guide, history: list[Telemetry], fresh: list[Telemetry]) -> None:
+    """Show the guide the history, then the history with `fresh` added."""
+    guide.observe(history)
+    history.extend(fresh)
+    guide.observe(history)
+
+
+def steps_for(accel: bool, gyro: bool, mag: bool) -> tuple[int, ...]:
+    guide = Guide()
+    guide.start(accel, gyro, mag)
+    return guide.steps
+
+
+def test_the_steps_follow_the_switches_in_the_order_of_the_procedure() -> None:
+    assert steps_for(True, False, True) == (ACCELEROMETER, MAGNETOMETER)
+    assert steps_for(True, True, True) == (ACCELEROMETER, GYROSCOPE, MAGNETOMETER)
+    assert steps_for(False, True, False) == (GYROSCOPE,)
+    assert steps_for(False, False, True) == (MAGNETOMETER,)
+
+
+def test_no_routine_switched_on_stops_with_nothing_sent() -> None:
+    guide = Guide()
+    guide.start(False, False, False)
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == "switch on at least one calibration routine first"
+    assert guide.poll(idle()) is None
+
+
+def test_start_sends_the_three_reports_then_the_chosen_routines() -> None:
+    guide = Guide()
+    guide.start(True, False, True)
+    sent = []
+    while (command := guide.poll(idle(), ACCEL_MAG)) is not None:
+        sent.append(command)
+    assert sent == [
+        cfg(0x01, REPORT_INTERVAL_US),
+        cfg(0x02, REPORT_INTERVAL_US),
+        cfg(0x03, REPORT_INTERVAL_US),
+        cal(True, False, True),
+    ]
+    assert stage_of(guide) is Stage.STEP
+    assert guide.current == ACCELEROMETER
+
+
+def test_the_report_interval_is_within_each_sensors_maximum_rate() -> None:
+    for sensor in (ACCELEROMETER, GYROSCOPE, MAGNETOMETER):
+        assert MAX_RATE_HZ[sensor] >= 1_000_000 / REPORT_INTERVAL_US
+
+
+def test_the_next_command_waits_while_the_last_is_in_flight_or_queued() -> None:
+    guide = Guide()
+    guide.start(True, False, True)
+    first = guide.poll(idle())
+    assert first == cfg(0x01, REPORT_INTERVAL_US)
+    assert guide.poll(idle(in_flight=first.line)) is None
+    assert guide.poll(idle(queued=1)) is None
+    assert guide.sending == first.line
+    assert guide.poll(idle()) == cfg(0x02, REPORT_INTERVAL_US)
+
+
+def test_a_refused_command_stops_the_flow_with_its_reason() -> None:
+    guide = Guide()
+    guide.start(True, False, True)
+    for _ in range(4):
+        guide.poll(idle())
+    refusal = "'cal 1 0 1' was refused: # err not_ready"
+    assert guide.poll(idle(detail=refusal)) is None
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == refusal
+    assert guide.poll(idle()) is None
+
+
+def test_an_unconfirmed_cfg_stops_the_flow() -> None:
+    guide = Guide()
+    guide.start(True, False, True)
+    guide.poll(idle(enabled=frozenset()))
+    assert guide.poll(idle(enabled=frozenset())) is None
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == "the bench did not confirm 'cfg 01 10000'"
+
+
+def test_a_refused_command_path_stops_the_flow() -> None:
+    guide = Guide()
+    guide.start(True, False, True)
+    guide.poll(idle())
+    guide.poll(idle(phase=Phase.REFUSED, detail="cannot send 'cfg 01 10000': gone"))
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == "cannot send 'cfg 01 10000': gone"
+
+
+def test_a_command_the_host_refuses_stops_the_flow() -> None:
+    guide = Guide()
+    guide.start(True, False, True)
+    guide.poll(idle())
+    guide.refused("the bus never came up, so the bench takes no command")
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == "the bus never came up, so the bench takes no command"
+    assert guide.poll(idle()) is None
+
+
+def test_an_older_refusal_of_the_same_line_is_not_this_ones() -> None:
+    older = "'cal 1 0 1' was refused: # err not_ready"
+    guide = Guide()
+    guide.start(True, False, True)
+    while guide.poll(idle(detail=older), ACCEL_MAG) is not None:
+        pass
+    assert stage_of(guide) is Stage.STEP
+
+
+class Bench:
+    """A real controller and monitor fed the lines a bench would print."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+        self.monitor = Monitor()
+        self.controller = Controller(self._send, "spi", reply_timeout=2.0)
+        self.controller.start(0.0)
+        for line in ("# bus spi", "# payload 1", "# ready"):
+            self.say(line, 0.1)
+
+    def _send(self, data: bytes) -> None:
+        self.sent.append(data.decode("ascii").rstrip("\n"))
+
+    def say(self, line: str, now: float) -> None:
+        self.monitor.on_line(line, now)
+        self.controller.on_line(line, now)
+
+    def drive(self, guide: Guide, now: float) -> None:
+        state = self.controller.state()
+        command = guide.poll(state, self.monitor.snapshot().calibration)
+        if command is not None:
+            self.controller.submit(command, now)
+
+    def enable_all(self, guide: Guide) -> None:
+        """Answer the three `cfg` lines and the runs they start."""
+        for index, sensor in enumerate((1, 2, 3)):
+            self.drive(guide, 1.0 + index)
+            assert self.sent[-1] == f"cfg 0{sensor} 10000"
+            self.say("# ok", 1.1 + index)
+            self.say("# run 1000", 1.2 + index)
+            self.say("# done events=0", 1.3 + index)
+            self.say("# run 1000", 1.4 + index)
+
+
+def test_a_bench_refusal_through_the_controller_stops_the_flow() -> None:
+    bench = Bench()
+    guide = Guide()
+    guide.start(True, False, True)
+    bench.drive(guide, 0.2)
+    bench.say("# err", 0.3)
+    bench.drive(guide, 0.4)
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == "'cfg 01 10000' was refused: # err"
+    assert bench.sent[-1] == "cfg 01 10000"
+
+
+def test_a_missing_reply_through_the_controller_stops_the_flow() -> None:
+    bench = Bench()
+    guide = Guide()
+    guide.start(True, False, True)
+    bench.enable_all(guide)
+    bench.drive(guide, 5.0)
+    assert bench.sent[-1] == "cal 1 0 1"
+    bench.say("# done events=0", 5.5)
+    bench.controller.tick(7.1)
+    bench.drive(guide, 7.2)
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == "no reply to 'cal 1 0 1' within 2 s"
+
+
+def test_the_steps_wait_for_the_hubs_calibration_response() -> None:
+    bench = Bench()
+    guide = Guide()
+    guide.start(True, False, True)
+    bench.enable_all(guide)
+    bench.drive(guide, 5.0)
+    bench.say("# ok", 5.1)
+    bench.drive(guide, 5.2)
+    assert stage_of(guide) is Stage.PREPARING
+    assert guide.awaiting_response
+    bench.say("# cal status=0 accel=1 gyro=0 mag=1 planar=0 table=0", 5.3)
+    bench.drive(guide, 5.4)
+    assert stage_of(guide) is Stage.STEP
+    assert not guide.awaiting_response
+
+
+def test_a_calibration_response_that_differs_stops_the_flow() -> None:
+    bench = Bench()
+    guide = Guide()
+    guide.start(True, False, True)
+    bench.enable_all(guide)
+    bench.drive(guide, 5.0)
+    bench.say("# ok", 5.1)
+    bench.say("# cal status=1 accel=0 gyro=0 mag=0 planar=0 table=0", 5.2)
+    bench.drive(guide, 5.3)
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == (
+        "the hub's calibration response does not match 'cal 1 0 1': "
+        "status=1 accel=0 gyro=0 mag=0"
+    )
+
+
+def test_an_older_differing_calibration_response_is_waited_past() -> None:
+    guide = Guide()
+    guide.start(True, False, True)
+    older = routines(False, False, False)
+    for _ in range(4):
+        guide.poll(idle(), older)
+    assert guide.poll(idle(), older) is None
+    assert stage_of(guide) is Stage.PREPARING
+    guide.poll(idle(), ACCEL_MAG)
+    assert stage_of(guide) is Stage.STEP
+
+
+def test_a_step_passes_after_high_holds_for_two_seconds() -> None:
+    guide = prepared()
+    history = samples(1, 1, 0, 100_000)
+    watch(guide, history, samples(1, 3, 110_000, 110_000 + HOLD_US - 10_000))
+    assert guide.current == ACCELEROMETER
+    assert guide.held_us == HOLD_US - 10_000
+    history.append(sample(1, 110_000 + HOLD_US, 3))
+    guide.observe(history)
+    assert guide.current == MAGNETOMETER
+    assert guide.results == {ACCELEROMETER: Result.HELD}
+
+
+def test_a_drop_below_high_restarts_the_hold() -> None:
+    guide = prepared()
+    history = samples(1, 3, 0, 100_000)
+    watch(guide, history, samples(1, 3, 110_000, 1_900_000))
+    history.append(sample(1, 1_910_000, 2))
+    guide.observe(history)
+    assert guide.held_us == 0
+    history.extend(samples(1, 3, 1_920_000, 1_920_000 + HOLD_US - 10_000))
+    guide.observe(history)
+    assert guide.current == ACCELEROMETER
+    history.append(sample(1, 1_920_000 + HOLD_US, 3))
+    guide.observe(history)
+    assert guide.current == MAGNETOMETER
+
+
+def test_a_drop_between_two_observations_restarts_the_hold() -> None:
+    guide = prepared()
+    history = samples(1, 3, 0, 0)
+    fresh = samples(1, 3, 10_000, 2_500_000)
+    fresh[100] = sample(1, fresh[100].time_us, 0)
+    watch(guide, history, fresh)
+    assert guide.current == ACCELEROMETER
+
+
+def test_samples_from_before_the_step_do_not_count() -> None:
+    guide = prepared()
+    history = samples(1, 3, 0, 3_000_000)
+    guide.observe(history)
+    assert guide.current == ACCELEROMETER
+    assert guide.held_us == 0
+
+
+def test_a_clock_restart_restarts_the_hold() -> None:
+    guide = prepared()
+    history = samples(1, 3, 5_000_000, 5_000_000)
+    watch(guide, history, samples(1, 3, 5_010_000, 6_500_000))
+    history.extend(samples(1, 3, 0, 1_000_000))
+    guide.observe(history)
+    assert guide.current == ACCELEROMETER
+    assert guide.held_us == 1_000_000
+
+
+def test_back_skip_and_cancel() -> None:
+    guide = prepared(gyro=True)
+    guide.back()
+    assert guide.current == ACCELEROMETER
+    guide.skip()
+    assert guide.current == GYROSCOPE
+    assert guide.results == {ACCELEROMETER: Result.SKIPPED}
+    guide.back()
+    assert guide.current == ACCELEROMETER
+    assert guide.results == {}
+    guide.skip()
+    guide.skip()
+    guide.skip()
+    assert stage_of(guide) is Stage.SUMMARY
+    guide.back()
+    assert guide.current == MAGNETOMETER
+    assert MAGNETOMETER not in guide.results
+    guide.cancel()
+    assert stage_of(guide) is Stage.IDLE
+    assert guide.steps == ()
+    assert guide.poll(idle()) is None
+
+
+def test_back_restarts_the_hold_of_the_step_it_returns_to() -> None:
+    guide = prepared()
+    history = samples(1, 3, 0, 0)
+    watch(guide, history, samples(1, 3, 10_000, 1_000_000))
+    guide.skip()
+    guide.back()
+    assert guide.held_us == 0
+    history.extend(samples(1, 3, 1_010_000, 2_500_000))
+    guide.observe(history)
+    assert guide.current == ACCELEROMETER
+
+
+def test_the_summary_holds_each_steps_result() -> None:
+    guide = prepared()
+    history = samples(1, 3, 0, 0)
+    watch(guide, history, samples(1, 3, 10_000, 10_000 + HOLD_US))
+    guide.skip()
+    assert stage_of(guide) is Stage.SUMMARY
+    assert guide.results == {
+        ACCELEROMETER: Result.HELD,
+        MAGNETOMETER: Result.SKIPPED,
+    }
+    assert Result.HELD.value == "reached high and held"
+
+
+def test_the_save_is_offered_only_at_the_summary_and_sent_only_on_request() -> None:
+    guide = prepared()
+    assert not guide.can_save()
+    guide.confirm_save("")
+    assert guide.poll(idle()) is None
+    guide.skip()
+    guide.skip()
+    assert guide.can_save()
+    assert guide.poll(idle()) is None
+    guide.confirm_save("")
+    assert save_of(guide) is Save.SENDING
+    assert guide.poll(idle()) == savedcd()
+    assert guide.save_text("") == "saving: waiting for the bench to answer savedcd"
+    assert guide.poll(idle()) is None
+    assert save_of(guide) is Save.ACCEPTED
+    assert guide.save_text("") == ("the bench answered # ok; no Save DCD response yet")
+    assert guide.save_text("# dcd status=0") == (
+        "the bench answered # ok; Save DCD response status 0, success"
+    )
+    assert guide.save_text("# dcd status=4") == (
+        "the bench answered # ok; Save DCD response status 4, the save failed"
+    )
+
+
+def test_an_earlier_save_response_is_not_this_ones() -> None:
+    guide = prepared()
+    guide.skip()
+    guide.skip()
+    guide.confirm_save("# dcd status=0")
+    guide.poll(idle())
+    guide.poll(idle())
+    assert guide.save_text("# dcd status=0") == (
+        "the bench answered # ok; no Save DCD response yet"
+    )
+
+
+def test_a_refused_save_shows_the_reply_and_keeps_the_summary() -> None:
+    guide = prepared()
+    guide.skip()
+    guide.skip()
+    guide.confirm_save("")
+    guide.poll(idle())
+    guide.poll(idle(detail="'savedcd' was refused: # err busy"))
+    assert stage_of(guide) is Stage.SUMMARY
+    assert save_of(guide) is Save.FAILED
+    assert guide.save_text("") == ("the save failed: 'savedcd' was refused: # err busy")
+    assert guide.can_save()
+
+
+def test_back_waits_while_the_save_is_sent() -> None:
+    guide = prepared()
+    guide.skip()
+    guide.skip()
+    guide.confirm_save("")
+    guide.back()
+    assert stage_of(guide) is Stage.SUMMARY
+
+
+def test_a_recording_that_never_reaches_high_holds_no_step() -> None:
+    # The hub-reset excerpt is the recording whose magnetometer accuracy
+    # changes, from unreliable to medium; no recording in the test data
+    # reaches high.
+    monitor = Monitor()
+    guide = prepared(accel=False, gyro=False, mag=True)
+    for line in (DATA / "hub-reset-excerpt.txt").read_text("ascii").splitlines():
+        monitor.on_line(line, 0.0)
+        guide.observe(monitor.history(MAGNETOMETER))
+        assert guide.held_us == 0
+    assert {sample.accuracy for sample in monitor.history(MAGNETOMETER)} == {0, 2}
+    assert guide.current == MAGNETOMETER

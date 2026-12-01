@@ -18,6 +18,7 @@ from pico_gui.shell import (
 )
 from pico_gui.theme import apply_theme
 from pico_gui.transport import TransportError
+from pico_gui_bno085._guide import Guide, Result, Save, Stage
 from pico_gui_bno085._look import (
     AXIS_ALPHAS,
     MUTED_TONE,
@@ -189,6 +190,31 @@ _CALIBRATION_ACCURACY_NOTE = (
 _CALIBRATION_GYROSCOPE_CAUTION = (
     "Gyroscope calibration needs the tremor of a hand and can cause drift "
     "without it (1000-3927 §3.1.3); a board on a bench should leave it off."
+)
+# What Start does, in words a replay can show: no command line.
+_GUIDE_IDLE = (
+    "Start enables the accelerometer, gyroscope and magnetometer reports, "
+    "switches on the routines chosen under Routines, then leads you through "
+    "one step per routine. Each step moves on once the hub has reported high "
+    "accuracy for its sensor for 2 s."
+)
+_GUIDE_SUMMARY = (
+    "Every step has been visited. Each level is the hub's current estimate, "
+    "not a record of the step."
+)
+# Save DCD (1000-3625 §6.4.5); 1000-3927 §3.4 names the flash record system
+# (FRS) as where the data is saved.
+_SAVE_CONFIRM = (
+    "Save to flash asks the hub to save the dynamic calibration data it holds "
+    "now to its flash record system (Save DCD, 1000-3625 §6.4.5; 1000-3927 "
+    "§3.4). The data saved is the hub's, whatever the levels shown."
+)
+# The quotation is the wording of 1000-3927 §3.4.
+_DCD_NOTE = (
+    "Saving is optional. The hub also keeps the data itself: “The BNO08X "
+    "stores updated Dynamic Calibration Data (DCD) to RAM frequently (every 5 "
+    "seconds). At non-power-up reset, the hub will persist the last-stored DCD "
+    "from RAM to FRS.” (1000-3927 §3.4)"
 )
 _HIGH_ACCURACY = 3
 _CALIBRATED_SENSORS = (
@@ -719,6 +745,7 @@ class Page:
         self._health_rows: list[dict[str, str | int]] | None = None
         self._samples_seen: tuple[tuple[int, int, int], ...] = ()
         self._data_at: float | None = None
+        self._guide = Guide()
         apply_theme()
         self.bar = ConnectionBar(sources.label, title=_INSTRUMENT)
         with ui.column().classes("w-full gap-3"):
@@ -1130,13 +1157,14 @@ class Page:
     def _build_calibrate(self) -> None:
         """Build the Calibrate view: the guided flow, the steps and controls.
 
-        The guided flow is a disabled placeholder until it is built. The
-        three steps of the procedure of 1000-3927 §3.2 follow, each with
-        its sensor's accuracy, then the routine switches with Calibrate and
-        Read calibration state, the decoded state, and the tare controls.
+        The guided flow leads; the three steps of the procedure of
+        1000-3927 §3.2 follow, each with its sensor's accuracy and, while
+        the flow runs, its hold. Then come the routine switches with
+        Calibrate and Read calibration state, the decoded state, and the
+        tare controls.
         """
         with ui.column().classes("w-full gap-3"):
-            self._build_guided_placeholder()
+            self._build_guided()
             with ui.row().classes("w-full items-center no-wrap q-px-xs"):
                 kicker("Procedure")
                 ui.label("1000-3927 §3.2").classes("text-caption text-grey-6")
@@ -1162,38 +1190,141 @@ class Page:
                 self._build_routines()
                 self._build_tare()
 
-    def _build_guided_placeholder(self) -> None:
-        """Build the marked place of the guided flow, with its control disabled."""
-        with (
-            ui.row()
-            .classes("w-full items-center no-wrap gap-4 deck-guided")
-            .mark("guided-placeholder")
-        ):
-            ui.icon("route", size="lg", color="accent")
-            with ui.column().classes("col gap-1"):
-                ui.label("Guided calibration").classes(
-                    "text-h6 text-weight-regular text-accent",
+    def _build_guided(self) -> None:
+        """Build the guided flow: its state line, its controls and summary.
+
+        Start needs a board; the summary and the save confirmation show
+        only at the end of the flow.
+        """
+        with ui.column().classes("w-full gap-3 deck-guided").mark("guided"):
+            with ui.row().classes("w-full items-center no-wrap gap-4"):
+                ui.icon("route", size="lg", color="accent")
+                with ui.column().classes("col gap-1"):
+                    ui.label("Guided calibration").classes(
+                        "text-h6 text-weight-regular text-accent",
+                    )
+                    self.guided_status = (
+                        ui.label(_GUIDE_IDLE)
+                        .classes("text-body2 text-grey-5")
+                        .mark("guided-status")
+                    )
+                self.guided_back = (
+                    ui.button("Back", on_click=self._guided_back_clicked)
+                    .props("flat no-caps color=accent icon=arrow_back")
+                    .mark("guided-back")
                 )
-                ui.label(
-                    "Guided calibration is not yet available. Follow the steps "
-                    "below and watch each sensor's accuracy.",
-                ).classes("text-body2 text-grey-5")
-            ui.button("Start", icon="play_arrow").props(
-                "outline no-caps color=accent",
-            ).mark("guided-start").disable()
+                self.guided_skip = (
+                    ui.button("Skip", on_click=self._guided_skip_clicked)
+                    .props("flat no-caps color=accent icon=skip_next")
+                    .mark("guided-skip")
+                )
+                self.guided_cancel = (
+                    ui.button("Cancel", on_click=self._guided_cancel_clicked)
+                    .props("outline no-caps color=grey-5 icon=close")
+                    .mark("guided-cancel")
+                )
+                self.guided_start = (
+                    self._board_control("Start", self._guided_start_clicked)
+                    .props("outline no-caps color=accent icon=play_arrow")
+                    .mark("guided-start")
+                )
+                for button in (self.guided_back, self.guided_skip, self.guided_cancel):
+                    button.set_visibility(False)
+            self._build_guided_summary()
+        if self._board():
+            self._build_save_dialog()
+
+    def _build_guided_summary(self) -> None:
+        """Build the summary: each step's result, its level and the save."""
+        self._summary_rows: dict[int, ui.row] = {}
+        self._summary_results: dict[int, ui.label] = {}
+        self._summary_levels: dict[int, ui.label] = {}
+        with ui.column().classes("w-full gap-2").mark("guided-summary") as box:
+            self._guided_summary = box
+            ui.label(_GUIDE_SUMMARY).classes("text-body2 text-grey-4")
+            for sensor, name in _CALIBRATED_SENSORS:
+                with (
+                    ui.row()
+                    .classes("w-full items-center no-wrap gap-3")
+                    .mark(f"guided-row-{name}") as row
+                ):
+                    self._dot(sensor_colour(sensor))
+                    ui.label(name.capitalize()).classes("text-body2").style(
+                        "min-width: 8rem",
+                    )
+                    self._summary_results[sensor] = (
+                        ui.label()
+                        .classes("text-body2")
+                        .style("min-width: 12rem")
+                        .mark(f"guided-result-{name}")
+                    )
+                    self._summary_levels[sensor] = (
+                        ui.label(_NOT_REPORTING)
+                        .classes("text-caption text-grey-6")
+                        .mark(f"guided-level-{name}")
+                    )
+                self._summary_rows[sensor] = row
+            with ui.row().classes("w-full items-center no-wrap gap-3 q-mt-sm"):
+                self.guided_save = (
+                    ui.button("Save to flash", on_click=self._guided_save_clicked)
+                    .props("outline no-caps color=accent icon=save")
+                    .mark("guided-save")
+                )
+                self.guided_saved = (
+                    ui.label()
+                    .classes("text-caption text-grey-5 font-mono col")
+                    .mark("guided-save-result")
+                )
+            ui.label(_DCD_NOTE).classes("text-caption text-grey-6").mark(
+                "guided-dcd-note",
+            )
+        box.set_visibility(False)
+
+    def _build_save_dialog(self) -> None:
+        """Build the confirmation the save to flash needs before it is sent."""
+        with (
+            ui.dialog().mark("guided-save-dialog") as self._save_dialog,
+            ui.card().classes("deck-panel gap-3").style("max-width: 30rem"),
+        ):
+            kicker("Save to flash")
+            ui.label(_SAVE_CONFIRM).classes("text-body2")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=self._save_dialog.close).props(
+                    "flat no-caps color=grey-5",
+                ).mark("guided-save-cancel")
+                ui.button(
+                    "Save to flash",
+                    on_click=self._guided_save_confirmed,
+                ).props("unelevated no-caps color=accent text-color=dark").mark(
+                    "guided-save-confirm",
+                )
 
     def _build_steps(self) -> None:
-        """Build one numbered column per step, with its sensor's accuracy."""
+        """Build one numbered column per step, with its sensor's accuracy.
+
+        Each column also holds the flow's hold bar and the step's state,
+        hidden until the flow starts.
+        """
         self._accuracy_chips: dict[int, ui.chip] = {}
         self._step_meters: dict[int, list[ui.element]] = {}
+        self._step_panels: dict[int, ui.element] = {}
+        self._step_numerals: dict[int, ui.label] = {}
+        self._step_holds: dict[int, ui.column] = {}
+        self._step_bars: dict[int, ui.linear_progress] = {}
+        self._step_states: dict[int, ui.label] = {}
         with ui.element("div").classes("w-full grid grid-cols-1 lg:grid-cols-3 gap-3"):
             for number, ((sensor, name), step) in enumerate(
                 zip(_CALIBRATED_SENSORS, _CALIBRATION_PROCEDURE, strict=True),
                 start=1,
             ):
-                with panel().classes("column gap-2"):
+                with panel().classes("column gap-2").mark(f"step-{name}") as step_panel:
+                    self._step_panels[sensor] = step_panel
                     with ui.row().classes("w-full items-center no-wrap gap-3"):
-                        ui.label(f"{number:02d}").classes("deck-numeral deck-num")
+                        self._step_numerals[sensor] = (
+                            ui.label(f"{number:02d}")
+                            .classes("deck-numeral deck-num")
+                            .mark(f"step-number-{name}")
+                        )
                         self._dot(sensor_colour(sensor))
                         ui.label(name.capitalize()).classes(
                             "text-subtitle1 text-weight-medium col",
@@ -1218,6 +1349,22 @@ class Page:
                     ui.label(step.split(": ", 1)[1]).classes(
                         "text-body2 text-grey-4 first-letter:uppercase",
                     )
+                    with ui.column().classes("w-full gap-1") as hold:
+                        self._step_bars[sensor] = (
+                            ui.linear_progress(value=0.0, show_value=False)
+                            .props(
+                                "size=6px color=accent track-color=grey-9 "
+                                "instant-feedback",
+                            )
+                            .mark(f"step-hold-{name}")
+                        )
+                        self._step_states[sensor] = (
+                            ui.label()
+                            .classes("text-caption text-grey-5")
+                            .mark(f"step-state-{name}")
+                        )
+                    hold.mark(f"step-progress-{name}").set_visibility(False)
+                    self._step_holds[sensor] = hold
 
     def _build_routines(self) -> None:
         """Build the routine switches, Calibrate, and the calibration state."""
@@ -1423,6 +1570,7 @@ class Page:
             phase = None
         else:
             state = commands.state()
+            self._send_guided(self._guide.poll(state, current.calibration))
             enabled = state.enabled
             phase = state.phase
             self.controller.set_text(controller_text(state))
@@ -1444,6 +1592,7 @@ class Page:
         self._refresh_motion(current, enabled)
         self._refresh_stream(reporting)
         self._refresh_accuracy(current)
+        self._refresh_guided(current)
         self.calibration.set_text(calibration_text(current.calibration))
         self.response.set_text(response_text(current.response_line))
         if sources.recording is not None:
@@ -1518,6 +1667,109 @@ class Page:
         high = _calibration_high_text(current, self._switched_on())
         self._calibration_high.set_text(high)
         self._calibration_banner.set_visibility(bool(high))
+
+    def _refresh_guided(self, current: Snapshot) -> None:
+        """Show the guided flow: its state, its controls, steps and summary.
+
+        The current step's samples go to the flow first, so a step that has
+        just held high shows as passed in the same refresh.
+        """
+        guide = self._guide
+        sensor = guide.current
+        if sensor is not None:
+            guide.observe(self._sources.history(sensor))
+        stage = guide.stage
+        running = guide.running
+        self.guided_status.set_text(self._guided_status())
+        self.guided_status.classes(
+            replace="text-body2 "
+            + ("text-warning" if stage is Stage.STOPPED else "text-grey-5"),
+        )
+        self.guided_start.set_visibility(not running)
+        self.guided_back.set_visibility(stage in {Stage.STEP, Stage.SUMMARY})
+        self.guided_back.set_enabled(
+            guide.save is not Save.SENDING
+            and (stage is Stage.SUMMARY or guide.index > 0),
+        )
+        self.guided_skip.set_visibility(stage is Stage.STEP)
+        self.guided_cancel.set_visibility(running)
+        self.guided_cancel.set_text("Close" if stage is Stage.SUMMARY else "Cancel")
+        shown = guide.steps if running else tuple(s for s, _ in _CALIBRATED_SENSORS)
+        accuracy = _calibration_accuracy(current)
+        for sensor, _ in _CALIBRATED_SENSORS:
+            in_flow = sensor in shown
+            self._step_panels[sensor].set_visibility(in_flow)
+            if in_flow:
+                self._step_numerals[sensor].set_text(
+                    f"{shown.index(sensor) + 1:02d}",
+                )
+            self._step_panels[sensor].classes(
+                **{"add" if sensor == guide.current else "remove": "deck-current"},
+            )
+            self._step_holds[sensor].set_visibility(running and in_flow)
+            share, text = self._step_progress(sensor)
+            self._step_bars[sensor].set_value(share)
+            self._step_states[sensor].set_text(text)
+            self._summary_rows[sensor].set_visibility(in_flow)
+            result = guide.results.get(sensor)
+            self._summary_results[sensor].set_text(
+                "" if result is None else result.value,
+            )
+            word, level = accuracy[sensor]
+            self._summary_levels[sensor].set_text(f"now {word}")
+            self._summary_levels[sensor].classes(replace=_level_word_classes(level))
+        self._guided_summary.set_visibility(stage is Stage.SUMMARY)
+        self.guided_save.set_enabled(guide.can_save())
+        self.guided_saved.set_text(guide.save_text(current.response_line))
+
+    def _guided_status(self) -> str:
+        """Return the guided flow's state line."""
+        guide = self._guide
+        stage = guide.stage
+        if stage is Stage.PREPARING:
+            if guide.awaiting_response:
+                return (
+                    "Preparing the hub: waiting for its calibration response, "
+                    "which reports the routines on"
+                )
+            return (
+                f"Preparing the hub, {guide.prepared + 1} of {guide.preparation}: "
+                f"sending '{guide.sending}'"
+            )
+        if stage is Stage.STEP:
+            sensor = guide.steps[guide.index]
+            return (
+                f"Step {guide.index + 1} of {len(guide.steps)}: "
+                f"{sensor_name(sensor).split(' (', 1)[0].lower()}. Follow the "
+                "procedure in its column; the flow moves on once the hub has "
+                "reported high accuracy for 2 s."
+            )
+        if stage is Stage.SUMMARY:
+            return "Summary"
+        if stage is Stage.STOPPED:
+            return f"Stopped: {guide.reason}"
+        return _GUIDE_IDLE
+
+    def _step_progress(self, sensor: int) -> tuple[float, str]:
+        """Return one step's hold share and its state, as the column shows."""
+        guide = self._guide
+        result = guide.results.get(sensor)
+        if result is Result.HELD:
+            return 1.0, result.value
+        if result is Result.SKIPPED:
+            return 0.0, result.value
+        if sensor != guide.current:
+            if guide.stage is Stage.PREPARING:
+                return 0.0, "waiting for the hub to be prepared"
+            return 0.0, "to come"
+        held = guide.held_us
+        if held == 0:
+            return 0.0, "current step: waiting for high accuracy"
+        text = (
+            f"current step: high held {held / _MICROSECONDS:.1f} s of "
+            f"{guide.hold_us / _MICROSECONDS:g} s"
+        )
+        return round(held / guide.hold_us, 2), text
 
     def _switched_on(self) -> set[int]:
         """Return the sensors whose calibration switch is on."""
@@ -1718,6 +1970,45 @@ class Page:
                 bool(self.mag.value),
             ),
         )
+
+    def _send_guided(self, command: DeviceCommand | None) -> None:
+        """Send a command of the guided flow; a refusal on the host stops it."""
+        commands = self._sources.commands
+        if command is None or commands is None:
+            return
+        try:
+            commands.submit(command)
+        except CommandError as error:
+            self._guide.refused(str(error))
+
+    def _guided_start_clicked(self) -> None:
+        self._guide.start(
+            bool(self.accel.value),
+            bool(self.gyro.value),
+            bool(self.mag.value),
+        )
+        self.refresh()
+
+    def _guided_back_clicked(self) -> None:
+        self._guide.back()
+        self.refresh()
+
+    def _guided_skip_clicked(self) -> None:
+        self._guide.skip()
+        self.refresh()
+
+    def _guided_cancel_clicked(self) -> None:
+        self._guide.cancel()
+        self.refresh()
+
+    def _guided_save_clicked(self) -> None:
+        if self._guide.can_save():
+            self._save_dialog.open()
+
+    def _guided_save_confirmed(self) -> None:
+        self._save_dialog.close()
+        self._guide.confirm_save(self._sources.snapshot().response_line)
+        self.refresh()
 
     def _calget_clicked(self) -> None:
         self._submit(calget())

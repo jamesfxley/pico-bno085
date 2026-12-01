@@ -883,7 +883,7 @@ async def test_each_control_group_sits_in_its_own_view(user: User) -> None:
             page.accel,
             page.gyro,
             page.mag,
-            only(user, ui.row, "guided-placeholder"),
+            only(user, ui.column, "guided"),
         ],
         "sensors": [page.sensors, page.sensor_choice, page.enable, page.disable],
         "health": [page.health],
@@ -2012,11 +2012,12 @@ async def test_each_plotted_sensor_keeps_its_colour(user: User) -> None:
         element for element in every(user, ui.element) if "deck-dot" in element.classes
     ]
     for sensor in (0x01, 0x02, 0x03):
-        # The Live accuracy, the stream, the plot and the step.
+        # The Live accuracy, the stream, the plot, the step and the guided
+        # summary.
         holding = [
             dot for dot in dots if dot.style.get("background") == sensor_colour(sensor)
         ]
-        assert len(holding) == 4
+        assert len(holding) == 5
 
 
 async def test_the_stream_lists_each_reporting_sensor_with_its_rate(
@@ -2049,21 +2050,3 @@ async def test_the_values_beside_a_plot_follow_its_latest_sample(
     page.refresh()
     values = [only(user, ui.label, f"vector-01-{axis}").text for axis in "xyz"]
     assert values == ["+1.50", "+0.00", "-3.25"]
-
-
-async def test_the_guided_flow_is_a_disabled_placeholder(user: User) -> None:
-    commands = FakeCommands()
-    await open_page(user, live_sources(replayed(), commands))
-    placeholder = only(user, ui.row, "guided-placeholder")
-    start = only(user, ui.button, "guided-start")
-    assert inside(start, placeholder)
-    assert not start.enabled
-    assert not every(user, ui.badge, content="not yet available")
-    (text,) = every(user, ui.label, content="Guided calibration is not yet available")
-    assert inside(text, placeholder)
-    assert text.text == (
-        "Guided calibration is not yet available. Follow the steps below "
-        "and watch each sensor's accuracy."
-    )
-    user.find(kind=ui.button, marker="guided-start").click()
-    assert commands.submitted == []

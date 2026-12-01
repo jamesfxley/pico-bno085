@@ -114,6 +114,12 @@ body { color: var(--deck-ink); }
   padding: 16px 18px; border: 1px dashed rgba(244, 114, 208, .55);
   border-radius: 4px; background: #160b14;
 }
+.deck-panel.deck-current {
+  border-color: #f472d0;
+  box-shadow: 0 0 0 1px rgba(244, 114, 208, .55), 0 0 18px rgba(244, 114, 208, .18);
+}
+.deck-current::before, .deck-current::after { border-color: #f472d0; opacity: 1; }
+.deck-current .deck-numeral { color: #f472d0; }
 .deck-replay-lamp {
   gap: 8px; height: 24px; padding: 0 10px; border: 1px solid #1b4a57;
   border-radius: 3px; background: #080c10; color: var(--deck-cyan);

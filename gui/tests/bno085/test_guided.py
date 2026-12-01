@@ -13,6 +13,7 @@ from pico_gui_bno085.controller import ControllerState, Phase
 from pico_gui_bno085.monitor import Monitor
 from pico_gui_bno085.panel import NO_BOARD, CommandSurface, Sources
 from tests.bno085.test_ui import (
+    FakeClock,
     every,
     inside,
     only,
@@ -295,6 +296,7 @@ async def test_the_save_is_sent_only_after_it_is_confirmed(user: User) -> None:
 async def test_the_summary_quotes_what_the_hub_stores_itself(user: User) -> None:
     await guided_page(user)
     note = only(user, ui.label, "guided-dcd-note").text
+    assert "The hub keeps the data in RAM itself" in note
     assert "every 5 seconds" in note
     assert note.endswith("(1000-3927 §3.4)")
 
@@ -441,8 +443,11 @@ async def test_a_step_stops_when_the_hub_resets(user: User) -> None:
     prepare(page)
     monitor.on_line("# ready", 0.0)
     page.refresh()
-    assert status(user).startswith("Stopped: the hub was reset")
-    assert "§3.1.1" in status(user)
+    assert status(user) == (
+        "Stopped: the bench printed '# ready', and the calibration settings do "
+        "not persist across a hub reset (1000-3927 §3.1.1), so the routines "
+        "are unconfirmed"
+    )
 
 
 async def test_the_wait_for_the_calibration_response_names_its_ways_out(
@@ -482,3 +487,23 @@ async def test_a_silent_sensor_shows_that_it_is_not_reporting(user: User) -> Non
         say(monitor, 1, time_us, 3)
     page.refresh()
     assert state.text == "current step: high held 0.0 s of 2 s"
+
+
+async def test_a_stalled_stream_reads_as_not_reporting_in_a_step(user: User) -> None:
+    monitor = Monitor()
+    bench = GuidedBench(monitor)
+    clock = FakeClock()
+    page = await open_page(user, board(monitor, bench), clock)
+    user.find(kind=ui.button, marker="guided-start").click()
+    prepare(page)
+    say(monitor, 1, 1_000_000, 3)
+    page.refresh()
+    for time_us in (1_010_000, 1_020_000):
+        say(monitor, 1, time_us, 3)
+    page.refresh()
+    state = only(user, ui.label, "step-state-accelerometer")
+    assert state.text == "current step: high held 0.0 s of 2 s"
+    clock.now += 6.0
+    page.refresh()
+    assert page.stall.text
+    assert state.text == "current step: the sensor is not reporting"

@@ -502,18 +502,90 @@ def summary_guide() -> Guide:
     return guide
 
 
-def test_a_retried_save_refused_for_the_same_reason_reads_as_a_refusal() -> None:
+DOUBT = (
+    "sent 'savedcd'; the bench's answer cannot be told from its earlier "
+    f"refusal (“{REFUSED_SAVE}”), and the Save DCD response has not arrived"
+)
+
+
+def refuse_first_save(guide: Guide) -> None:
+    """Send the save once and have the controller refuse it."""
+    guide.confirm_save("")
+    assert guide.poll(idle()) == savedcd()
+    assert guide.poll(idle(detail=REFUSED_SAVE)) is None
+    assert save_of(guide) is Save.FAILED
+
+
+def test_a_first_save_refusal_reads_as_failed() -> None:
     guide = summary_guide()
-    for _ in range(2):
-        guide.confirm_save("")
-        assert guide.poll(idle(detail=REFUSED_SAVE)) == savedcd()
-        assert guide.poll(idle(detail=REFUSED_SAVE)) is None
-        assert save_of(guide) is Save.FAILED
-        assert guide.save_text("") == f"the save failed: {REFUSED_SAVE}"
-        assert guide.can_save()
+    refuse_first_save(guide)
+    assert guide.save_text("") == f"the save failed: {REFUSED_SAVE}"
+    assert guide.can_save()
 
 
-def test_a_retried_save_through_the_controller_reads_as_a_refusal_twice() -> None:
+def test_a_retry_that_leaves_the_refusal_unchanged_reads_as_unsettled() -> None:
+    guide = summary_guide()
+    refuse_first_save(guide)
+    guide.confirm_save("")
+    assert guide.poll(idle(detail=REFUSED_SAVE)) == savedcd()
+    assert guide.poll(idle(detail=REFUSED_SAVE)) is None
+    assert save_of(guide) is Save.SENT
+    assert guide.save_text("") == DOUBT
+    assert guide.can_save()
+
+
+def test_a_retry_refused_in_other_words_reads_as_failed() -> None:
+    guide = summary_guide()
+    refuse_first_save(guide)
+    guide.confirm_save("")
+    assert guide.poll(idle(detail=REFUSED_SAVE)) == savedcd()
+    other = "'savedcd' was refused: # err not_ready"
+    assert guide.poll(idle(detail=other)) is None
+    assert save_of(guide) is Save.FAILED
+    assert guide.save_text("") == f"the save failed: {other}"
+
+
+def test_a_save_response_after_a_refusal_shows_the_response() -> None:
+    guide = summary_guide()
+    refuse_first_save(guide)
+    guide.confirm_save("")
+    guide.poll(idle(detail=REFUSED_SAVE))
+    guide.poll(idle(in_flight="savedcd", detail=REFUSED_SAVE))
+    assert guide.save_text("# dcd status=0") == "Save DCD response status 0, success"
+
+
+def test_an_unchanged_detail_that_is_no_refusal_leaves_no_doubt() -> None:
+    guide = summary_guide()
+    note = "waiting for the hub to be ready for 'cal 1 0 1'"
+    guide.confirm_save("")
+    assert guide.poll(idle(detail=note)) == savedcd()
+    assert guide.poll(idle(detail=note)) is None
+    assert save_of(guide) is Save.SENT
+    assert guide.save_text("") == (
+        "sent 'savedcd'; the Save DCD response has not arrived"
+    )
+
+
+def test_a_new_attempt_forgets_the_earlier_doubt() -> None:
+    guide = summary_guide()
+    refuse_first_save(guide)
+    guide.confirm_save("")
+    guide.poll(idle(detail=REFUSED_SAVE))
+    guide.poll(idle(detail=REFUSED_SAVE))
+    assert guide.save_text("") == DOUBT
+    guide.confirm_save("")
+    assert (
+        guide.save_text("") == "saving: sent 'savedcd', waiting for the bench to answer"
+    )
+    guide.poll(idle())
+    guide.poll(idle(detail=""))
+    assert (
+        guide.save_text("") == "sent 'savedcd'; the Save DCD response has not arrived"
+    )
+
+
+def saving_bench() -> tuple[Bench, Guide]:
+    """Return a bench and a guide at the summary, with a calibration response."""
     bench = Bench()
     guide = Guide()
     guide.start(True, False, True)
@@ -524,25 +596,53 @@ def test_a_retried_save_through_the_controller_reads_as_a_refusal_twice() -> Non
     bench.drive(guide, 5.3)
     guide.skip()
     guide.skip()
-    for attempt in range(2):
-        guide.confirm_save(bench.monitor.snapshot().response_line)
-        bench.drive(guide, 6.0 + attempt)
-        assert bench.sent[-1] == "savedcd"
-        bench.say("# err busy", 6.1 + attempt)
-        bench.drive(guide, 6.2 + attempt)
-        assert save_of(guide) is Save.FAILED
-        assert guide.save_text("") == f"the save failed: {REFUSED_SAVE}"
+    return bench, guide
 
 
-def test_a_save_response_after_a_refusal_shows_the_response() -> None:
-    guide = summary_guide()
-    guide.confirm_save("")
-    guide.poll(idle(detail=REFUSED_SAVE))
-    guide.poll(idle(detail=REFUSED_SAVE))
-    guide.confirm_save("")
-    guide.poll(idle(detail=REFUSED_SAVE))
-    guide.poll(idle(in_flight="savedcd", detail=REFUSED_SAVE))
-    assert guide.save_text("# dcd status=0") == "Save DCD response status 0, success"
+def attempt_save(bench: Bench, guide: Guide, answer: str, at: float) -> None:
+    """Confirm the save, let the bench print `answer` and let the guide read it."""
+    guide.confirm_save(bench.monitor.snapshot().response_line)
+    bench.drive(guide, at)
+    assert bench.sent[-1] == "savedcd"
+    bench.say(answer, at + 0.1)
+    bench.drive(guide, at + 0.2)
+
+
+def test_a_save_refused_then_accepted_through_the_controller_is_not_a_failure() -> None:
+    bench, guide = saving_bench()
+    attempt_save(bench, guide, "# err busy", 6.0)
+    assert save_of(guide) is Save.FAILED
+    assert guide.save_text("") == f"the save failed: {REFUSED_SAVE}"
+    attempt_save(bench, guide, "# ok", 7.0)
+    assert save_of(guide) is Save.SENT
+    text = guide.save_text(bench.monitor.snapshot().response_line)
+    assert text == DOUBT
+    assert "failed" not in text
+    assert guide.can_save()
+    bench.say("# dcd status=0", 7.5)
+    shown = guide.save_text(bench.monitor.snapshot().response_line)
+    assert shown == "Save DCD response status 0, success"
+
+
+def test_a_save_refused_twice_through_the_controller_claims_no_acceptance() -> None:
+    bench, guide = saving_bench()
+    attempt_save(bench, guide, "# err busy", 6.0)
+    attempt_save(bench, guide, "# err busy", 7.0)
+    text = guide.save_text(bench.monitor.snapshot().response_line)
+    assert text == DOUBT
+    assert "success" not in text
+    assert "# ok" not in text
+    assert guide.can_save()
+
+
+def test_a_save_refused_twice_in_other_words_reads_as_failed() -> None:
+    bench, guide = saving_bench()
+    attempt_save(bench, guide, "# err busy", 6.0)
+    attempt_save(bench, guide, "# err not_ready", 7.0)
+    assert save_of(guide) is Save.FAILED
+    assert guide.save_text("") == (
+        "the save failed: 'savedcd' was refused: # err not_ready"
+    )
 
 
 def test_a_calibration_response_with_a_failed_status_fails_the_step() -> None:
@@ -659,8 +759,11 @@ def test_a_step_stops_when_the_hub_was_reset() -> None:
     guide = prepared()
     assert guide.poll(idle(), None) is None
     assert stage_of(guide) is Stage.STOPPED
-    assert "the hub was reset" in guide.reason
-    assert "§3.1.1" in guide.reason
+    assert guide.reason == (
+        "the bench printed '# ready', and the calibration settings do not "
+        "persist across a hub reset (1000-3927 §3.1.1), so the routines are "
+        "unconfirmed"
+    )
 
 
 def test_a_step_stops_when_the_hub_reports_other_routines() -> None:
@@ -728,4 +831,40 @@ def test_the_wait_for_ready_is_told_from_a_send() -> None:
     assert guide.poll(waiting) is None
     assert guide.awaiting_ready
     assert guide.poll(idle(queued=1, detail=waiting.detail)) is None
+    assert not guide.awaiting_ready
+
+
+def test_the_gap_limit_is_ten_report_intervals_of_100_ms() -> None:
+    assert MAX_GAP_US == 100_000
+    assert MAX_GAP_US == 10 * REPORT_INTERVAL_US
+
+
+def test_a_refused_command_path_stops_a_step_with_the_controllers_detail() -> None:
+    guide = prepared()
+    detail = "'cal 1 0 1' was refused: # err not_ready"
+    guide.poll(idle(phase=Phase.REFUSED, detail=detail), ACCEL_MAG)
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == detail
+
+
+def test_a_refused_command_path_without_a_detail_stops_a_step_with_a_reason() -> None:
+    guide = prepared()
+    guide.poll(idle(phase=Phase.REFUSED), ACCEL_MAG)
+    assert guide.reason == "the command path was refused"
+
+
+def test_a_command_in_flight_is_not_a_wait_for_ready() -> None:
+    guide = Guide()
+    guide.start(True, False, True)
+    for _ in range(3):
+        guide.poll(idle())
+    assert guide.poll(idle()) == cal(True, False, True)
+    held = replace(
+        idle(
+            in_flight="cal 1 0 1",
+            detail="waiting for the hub to be ready for 'cal 1 0 1'",
+        ),
+        ready=False,
+    )
+    assert guide.poll(held) is None
     assert not guide.awaiting_ready

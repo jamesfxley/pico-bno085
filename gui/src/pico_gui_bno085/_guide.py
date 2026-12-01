@@ -128,22 +128,22 @@ def _outcome(
     waits for the hub. A detail that names the command as failed counts
     only when it is new since the command was sent: the controller writes
     no detail on success, so an older refusal of the same line stays until
-    replaced. A later detail can also replace the one that named a failure
+    replaced, and a refusal identical to the older one cannot be told from
+    it. A later detail can also replace the one that named a failure
     before the page reads it, so a `cfg` succeeds only when the controller
     holds its sensor enabled at its interval, and a `cal` only when the
     hub's calibration response (LP-7) reports status 0 and the routines
-    asked for. `savedcd` is the exception to the newness rule, because the
-    controller cannot tell an identical refusal on a retry from an older
-    one: a refusal of it in the detail counts, and only the hub's `# dcd`
-    line, which LP-7 prints for an accepted command alone, shows that it
-    was accepted. A refusal replaced before the page reads it reads as
-    sent.
+    asked for. For `savedcd` an unchanged refusal is therefore either an
+    accepted retry or a second refusal in the same words; the result is
+    empty, the save stays sent, and `_unsettled` names the doubt for
+    `Guide.save_text`, because only the hub's `# dcd` line, which LP-7
+    prints for an accepted command alone, or a new detail settles it.
     """
     command = pending.command
     detail = state.detail
-    if (
-        detail != pending.detail_before or command.line == savedcd().line
-    ) and detail.startswith(_failure_forms(command.line)):
+    if detail != pending.detail_before and detail.startswith(
+        _failure_forms(command.line),
+    ):
         return detail
     if command.sensor is not None and (
         command.sensor not in state.enabled
@@ -153,6 +153,22 @@ def _outcome(
     if command.line != cal(*routines).line:
         return ""
     return _calibration_outcome(pending, calibration, routines)
+
+
+def _unsettled(pending: _Pending, state: ControllerState) -> str:
+    """Return the earlier refusal a finished `savedcd` cannot be told from.
+
+    It is the controller's detail when that is unchanged since the send and
+    already names `savedcd` as failed, and empty otherwise.
+    """
+    line = pending.command.line
+    if (
+        line == savedcd().line
+        and state.detail == pending.detail_before
+        and state.detail.startswith(_failure_forms(line))
+    ):
+        return state.detail
+    return ""
 
 
 def _calibration_outcome(
@@ -195,8 +211,9 @@ def _step_fault(
         return f"the {name} was switched off"
     if calibration is None:
         return (
-            "the hub was reset, and its calibration settings do not persist "
-            "across a reset (1000-3927 §3.1.1)"
+            "the bench printed '# ready', and the calibration settings do not "
+            "persist across a hub reset (1000-3927 §3.1.1), so the routines "
+            "are unconfirmed"
         )
     if (calibration.accel, calibration.gyro, calibration.mag) != tuple(
         int(on) for on in routines
@@ -238,6 +255,7 @@ class Guide:
         self._hold_from: int | None = None
         self._held_us = 0
         self._response_before = ""
+        self._unsettled_refusal = ""
         self._routines = (False, False, False)
 
     @property
@@ -365,7 +383,7 @@ class Guide:
         if reason:
             self._failed(pending.command, reason)
             return True
-        self._succeeded(pending.command)
+        self._succeeded(pending.command, _unsettled(pending, state))
         return False
 
     def _stopped_by_fault(
@@ -379,7 +397,6 @@ class Guide:
             return False
         self.stage = Stage.STOPPED
         self.reason = fault
-        self._queue = []
         self.silent = False
         return True
 
@@ -514,6 +531,11 @@ class Guide:
         differs from the last response line before the save; the model
         keeps one response line, so a second identical `# dcd` line, or
         one replaced by a later `# cal` or `# resp` line, is not seen.
+
+        A retry after a refusal leaves the controller's detail unchanged
+        whether the bench accepted it or refused it again in the same
+        words, so the text then quotes the earlier refusal and says the
+        two cannot be told apart; a refusal in other words reads as failed.
         """
         if self.save is Save.NONE:
             return ""
@@ -528,6 +550,12 @@ class Guide:
             return "saving: sent 'savedcd', waiting for the bench to answer"
         if self.save is Save.FAILED:
             return f"the save failed: {self.save_reason}"
+        if self._unsettled_refusal:
+            return (
+                "sent 'savedcd'; the bench's answer cannot be told from its "
+                f"earlier refusal (“{self._unsettled_refusal}”), and the Save "
+                "DCD response has not arrived"
+            )
         return "sent 'savedcd'; the Save DCD response has not arrived"
 
     def _failed(self, command: DeviceCommand, reason: str) -> None:
@@ -539,9 +567,10 @@ class Guide:
         self.reason = reason
         self._queue = []
 
-    def _succeeded(self, command: DeviceCommand) -> None:
+    def _succeeded(self, command: DeviceCommand, unsettled: str) -> None:
         if command.line == savedcd().line:
             self.save = Save.SENT
+            self._unsettled_refusal = unsettled
             return
         self.prepared += 1
         if self.stage is Stage.PREPARING and not self._queue:

@@ -17,6 +17,15 @@ from pico_gui.shell import (
 )
 from pico_gui.theme import apply_theme
 from pico_gui.transport import TransportError
+from pico_gui_bno085._look import (
+    MUTED_TONE,
+    NO_READING,
+    Tone,
+    accuracy_tone,
+    degrees_text,
+    empty_hint,
+    euler_readouts,
+)
 from pico_gui_bno085.charts import (
     MOTION_PLOTS,
     WINDOW_SECONDS,
@@ -62,6 +71,7 @@ _SENSOR_NAMES = {
 # placeholder accuracy (1000-3625 §6.5.44.2), so it reports none.
 ACCURACY_NAMES = ("unreliable", "low", "medium", "high")
 _G_ACCURACY = "not reported"
+_NOT_REPORTING = "not reporting"
 
 # The reason every command control gives when the source is a recording: a
 # replay has no board to command.
@@ -152,6 +162,11 @@ _CALIBRATED_SENSORS = (
     (0x03, "magnetometer"),
 )
 _SCENE_WIDTH_PX = 340
+# The instrument the header names before the source.
+_INSTRUMENT = "BNO085"
+_RECORDING_LIVE = "recording"
+_RECORDING_IDLE = "idle"
+_RECORDING_TONE = Tone("negative", "grey-1")
 # A card pads its content on both sides by NiceGUI's default padding.
 _ORIENTATION_CARD_STYLE = (
     f"min-width: calc({_SCENE_WIDTH_PX}px + 2 * var(--nicegui-default-padding))"
@@ -296,16 +311,6 @@ def convention_text(sensor: int) -> str:
     return _EULER_CONVENTION
 
 
-def _degrees_text(value: float) -> str:
-    """Return `value` as a degree reading, without a sign on a zero.
-
-    A reading that rounds to zero is a zero whatever side of it the
-    arithmetic landed on, so the readout never shows `-0.00`.
-    """
-    text = f"{value:.2f}"
-    return text[1:] if text == "-0.00" else text
-
-
 def euler_label(
     sensor: int,
     orientation: Orientation | None,
@@ -322,9 +327,9 @@ def euler_label(
         return _NO_ORIENTATION
     euler = orientation.euler
     return (
-        f"yaw {_degrees_text(euler.yaw_deg)}°, "
-        f"pitch {_degrees_text(euler.pitch_deg)}°, "
-        f"roll {_degrees_text(euler.roll_deg)}°"
+        f"yaw {degrees_text(euler.yaw_deg)}°, "
+        f"pitch {degrees_text(euler.pitch_deg)}°, "
+        f"roll {degrees_text(euler.roll_deg)}°"
     )
 
 
@@ -473,16 +478,23 @@ def _reporting(snapshot: Snapshot) -> dict[int, SensorStats]:
     }
 
 
-def _calibration_accuracy_text(snapshot: Snapshot) -> str:
-    """Return the current accuracy of the three calibrated sensors."""
+def _calibration_accuracy(snapshot: Snapshot) -> dict[int, tuple[str, int | None]]:
+    """Return each calibrated sensor's accuracy text and level, by number.
+
+    A sensor with no sample in the window reads "not reporting", and one
+    whose latest sample is a G line reads "not reported"; neither has a
+    level.
+    """
     by_sensor = _reporting(snapshot)
-    parts = []
-    for sensor, name in _CALIBRATED_SENSORS:
+    accuracy: dict[int, tuple[str, int | None]] = {}
+    for sensor, _ in _CALIBRATED_SENSORS:
         stats = by_sensor.get(sensor)
-        parts.append(
-            f"{name} {'not reporting' if stats is None else accuracy_text(stats)}",
-        )
-    return "accuracy: " + "; ".join(parts)
+        if stats is None:
+            accuracy[sensor] = (_NOT_REPORTING, None)
+        else:
+            level = None if stats.latest.kind is Kind.G else stats.latest.accuracy
+            accuracy[sensor] = (accuracy_text(stats), level)
+    return accuracy
 
 
 def _calibration_high_text(snapshot: Snapshot, switched_on: Container[int]) -> str:
@@ -640,28 +652,94 @@ class Page:
         self._samples_seen: tuple[tuple[int, int, int], ...] = ()
         self._data_at: float | None = None
         apply_theme()
-        self.bar = ConnectionBar(sources.label)
+        self.bar = ConnectionBar(f"{_INSTRUMENT} · {sources.label}")
         with ui.row().classes("w-full items-start"):
             with ui.column().classes("col-12 col-md"):
-                with ui.row().classes("items-center"):
-                    self.controller = ui.label()
+                with ui.row().classes("w-full items-center no-wrap"):
+                    ui.icon("terminal", color="grey-6")
+                    self.controller = ui.label().classes("text-body2 text-grey-4")
                     if sources.commands is not None:
-                        self.retry = ui.button(
-                            "Retry connect",
-                            on_click=self._retry_clicked,
-                        ).mark("retry")
+                        self.retry = (
+                            ui.button(
+                                "Retry connect",
+                                icon="refresh",
+                                on_click=self._retry_clicked,
+                            )
+                            .props("outline dense color=warning")
+                            .mark("retry")
+                        )
                         self.retry.disable()
-                self.stall = ui.label().classes("text-lg text-negative")
-                self.line = StatusLine()
+                with self._banner(
+                    "negative",
+                    "warning",
+                    "stall-alert",
+                ) as self._stall_alert:
+                    self.stall = ui.label().classes(
+                        "text-subtitle1 text-weight-medium",
+                    )
                 self.note = StatusLine()
                 with ui.row().classes("w-full items-stretch"):
                     self._build_orientation()
                     self._build_euler()
                 self._build_motion()
+                self.line = StatusLine()
             self._build_tabs()
         if sources.commands is None:
             self.controller.set_text(NO_BOARD)
         ui.timer(REFRESH_INTERVAL_SECONDS, self.refresh)
+
+    @staticmethod
+    def _banner(colour: str, icon: str, marker: str) -> ui.row:
+        """Return a hidden banner row in `colour` that leads with `icon`.
+
+        The caller fills it and shows it while its text is not empty.
+        """
+        banner = (
+            ui.row()
+            .classes(
+                f"w-full items-center no-wrap rounded-borders q-px-md q-py-sm "
+                f"bg-{colour} text-white",
+            )
+            .mark(marker)
+        )
+        with banner:
+            ui.icon(icon, size="sm")
+        banner.set_visibility(False)
+        return banner
+
+    @staticmethod
+    def _card() -> ui.card:
+        """Return a card in the page's one card style."""
+        return ui.card().props("flat bordered")
+
+    @staticmethod
+    def _header(title: str, icon: str) -> ui.row:
+        """Build a card's header row: its icon and title, then a free end.
+
+        Entering the returned row adds to the end, after a spacer, for
+        instance an information icon.
+        """
+        with ui.row().classes("w-full items-center no-wrap") as header:
+            ui.icon(icon, size="sm", color="primary")
+            ui.label(title).classes("text-subtitle1 text-weight-medium")
+            ui.space()
+        return header
+
+    @staticmethod
+    def _info(marker: str) -> ui.tooltip:
+        """Build an information icon and return its empty tooltip to fill."""
+        with ui.icon("info", size="xs", color="grey-5").classes("cursor-pointer"):
+            return (
+                ui.tooltip()
+                .classes("text-body2")
+                .style("max-width: 24rem")
+                .mark(marker)
+            )
+
+    @staticmethod
+    def _section(title: str) -> None:
+        """Build the small heading of one group of controls in a tab."""
+        ui.label(title).classes("text-overline text-grey-5 q-mt-sm")
 
     def _build_tabs(self) -> None:
         """Build the tab panel of controls, one group visible at a time.
@@ -671,79 +749,132 @@ class Page:
         without either, Sensors opens first, because nothing shows data until
         a sensor reports.
         """
-        groups: list[tuple[str, str, Callable[[], None]]] = [
-            ("Sensors", "sensors", self._build_sensors),
-            ("Health", "health", self._build_health),
-            ("Calibration", "calibration", self._build_calibration),
+        groups: list[tuple[str, str, str, Callable[[], None]]] = [
+            ("Sensors", "sensors", "sensors", self._build_sensors),
+            ("Health", "health", "monitor_heart", self._build_health),
+            ("Calibration", "calibration", "tune", self._build_calibration),
         ]
         first = "sensors"
         if self._sources.recording is not None:
-            groups.append(("Recording", "recording", self._build_recording))
+            groups.append(
+                (
+                    "Recording",
+                    "recording",
+                    "fiber_manual_record",
+                    self._build_recording,
+                ),
+            )
             first = "recording"
         if self._sources.replay is not None:
-            groups.append(("Replay", "replay", self._build_replay))
+            groups.append(("Replay", "replay", "replay", self._build_replay))
             first = "replay"
-        with ui.column().classes("col-12 col-md-4"):
-            with ui.tabs().classes("w-full") as tabs:
-                for label, name, _ in groups:
-                    ui.tab(name, label).mark(f"tab-{name}")
+        with (
+            ui.column().classes("col-12 col-md-4"),
+            self._card().classes("w-full q-pa-none"),
+        ):
+            with (
+                ui.tabs()
+                .classes("w-full")
+                .props("dense align=justify active-color=primary") as tabs
+            ):
+                for label, name, icon, _ in groups:
+                    ui.tab(name, label, icon).mark(f"tab-{name}")
+            ui.separator()
             with ui.tab_panels(tabs, value=first).classes("w-full"):
-                for _, name, build in groups:
+                for _, name, _, build in groups:
                     with ui.tab_panel(name):
                         build()
 
     def _build_sensors(self) -> None:
         """Build the sensors table and the controls that enable a sensor."""
-        self.sensors = ui.table(
-            columns=_SENSOR_COLUMNS,
-            rows=[],
-            row_key="sensor",
-        ).classes("w-full")
-        with ui.row():
-            self.sensor_choice = ui.select(
-                options=sensor_options(),
-                value=0x01,
-                label="sensor",
+        self.sensors = (
+            ui.table(
+                columns=_SENSOR_COLUMNS,
+                rows=[],
+                row_key="sensor",
             )
-            self.interval = ui.number(
-                label="report interval (µs)",
-                value=_DEFAULT_INTERVAL_US,
+            .classes("w-full")
+            .props(f'flat bordered dense no-data-label="{self._no_sensor_text()}"')
+        )
+        self._section("Enable a sensor")
+        with ui.row().classes("w-full items-end"):
+            self.sensor_choice = (
+                ui.select(
+                    options=sensor_options(),
+                    value=0x01,
+                    label="sensor",
+                )
+                .props("dense outlined")
+                .classes("w-full")
             )
-            self.enable = self._board_control(
-                "Enable",
-                self._enable_clicked,
-            ).mark("enable")
-            self.disable = self._board_control(
-                "Disable",
-                self._disable_clicked,
-            ).mark("disable")
+            self.interval = (
+                ui.number(
+                    label="report interval (µs)",
+                    value=_DEFAULT_INTERVAL_US,
+                )
+                .props("dense outlined")
+                .classes("col")
+            )
+            self.enable = (
+                self._board_control("Enable", self._enable_clicked)
+                .props("icon=play_arrow")
+                .mark("enable")
+            )
+            self.disable = (
+                self._board_control("Disable", self._disable_clicked)
+                .props("icon=stop outline")
+                .mark("disable")
+            )
+
+    def _no_sensor_text(self) -> str:
+        """Return a table's empty state: no sensor yet, and what to do next."""
+        return f"No sensor has reported yet. {empty_hint(self._board())}"
 
     def _build_health(self) -> None:
         """Build the stream health table."""
-        self.health = ui.table(
-            columns=HEALTH_COLUMNS,
-            rows=[],
-            row_key="sensor",
-        ).classes("w-full")
+        self.health = (
+            ui.table(
+                columns=HEALTH_COLUMNS,
+                rows=[],
+                row_key="sensor",
+            )
+            .classes("w-full")
+            .props(f'flat bordered dense no-data-label="{self._no_sensor_text()}"')
+        )
 
     def _build_orientation(self) -> None:
-        """Build the board view, its source select and the lines beside it."""
+        """Build the board view, its source select and its reference notes."""
         # The scene has a fixed pixel width, so the card keeps room for it and
         # the row wraps instead of letting the scene overlap the Euler card.
-        with ui.card().classes("col").style(_ORIENTATION_CARD_STYLE):
-            ui.label("Board orientation").classes("text-lg")
-            with ui.row().classes("items-center"):
-                self.rotation_choice = ui.select(
+        with self._card().classes("col").style(_ORIENTATION_CARD_STYLE):
+            self._header("Board orientation", "3d_rotation")
+            self.rotation_choice = (
+                ui.select(
                     options=rotation_options(),
                     value=_DEFAULT_ROTATION_SOURCE,
                     label="rotation source",
                 )
-                self.orientation_state = ui.label().classes("text-sm text-grey")
-            self._build_scene()
-            self.reference = ui.label().classes("text-sm text-grey")
-            self.unconfirmed = ui.label(_ROTATION_UNCONFIRMED).classes(
-                "text-sm text-grey",
+                .props("dense outlined")
+                .classes("w-full")
             )
+            with (
+                ui.row()
+                .classes("w-full items-center no-wrap text-grey-4")
+                .mark("orientation-empty") as self._orientation_empty
+            ):
+                ui.icon("info", size="xs")
+                self.orientation_state = ui.label().classes("text-body2")
+            self._build_scene()
+            with (
+                ui.expansion("Reference frame", icon="help_outline")
+                .props("dense")
+                .classes("w-full text-grey-5")
+                .mark("reference-frame")
+            ):
+                self.reference = ui.label().classes("text-body2")
+                self.unconfirmed = ui.label(_ROTATION_UNCONFIRMED).classes(
+                    "text-body2",
+                )
 
     def _build_scene(self) -> None:
         """Build the scene and the board group one rotation turns whole.
@@ -759,7 +890,9 @@ class Page:
         matrix becomes the object's own rotation (`scene.js:29-35`).
         """
         with (
-            ui.scene(width=_SCENE_WIDTH_PX, height=280) as scene,
+            ui.scene(width=_SCENE_WIDTH_PX, height=280).classes(
+                "self-center",
+            ) as scene,
             scene.group() as self.board,
         ):
             scene.box(3.0, 2.0, 0.3).material(_BOARD_COLOUR)
@@ -771,22 +904,50 @@ class Page:
                 ).move(*tip)
 
     def _build_euler(self) -> None:
-        """Build the Euler readouts of the selected rotation source."""
-        with ui.card().classes("col"):
-            ui.label("Euler angles").classes("text-lg")
-            self.euler = ui.label()
-            self.convention = ui.label().classes("text-sm text-grey")
+        """Build the Euler readouts of the selected rotation source.
+
+        Each angle is a large fixed-width readout; `euler` holds the same
+        reading as one line for a screen reader, and the convention sits in
+        the header's information tooltip.
+        """
+        with self._card().classes("col"):
+            with (
+                self._header("Euler angles", "explore"),
+                self._info("euler-convention"),
+            ):
+                self.convention = ui.label()
+            self._euler_source = ui.label().classes("text-caption text-grey-5")
+            self._readouts: list[ui.label] = []
+            with ui.row().classes("w-full justify-around items-start q-py-md"):
+                for name in ("yaw", "pitch", "roll"):
+                    with ui.element("div").classes("column items-center"):
+                        ui.label(name).classes("text-overline text-grey-5")
+                        with ui.row().classes("items-baseline no-wrap gap-1"):
+                            self._readouts.append(
+                                ui.label(NO_READING)
+                                .classes(
+                                    "text-h4 text-weight-medium font-mono tabular-nums",
+                                )
+                                .mark(f"readout-{name}"),
+                            )
+                            ui.label("°").classes("text-h6 text-grey-5")
+            self.euler = ui.label().classes("sr-only")
 
     def _build_motion(self) -> None:
         """Build one plot card per plotted vector sensor, in one row."""
         self.motion: dict[int, ui.echart] = {}
         self.motion_notes: dict[int, ui.label] = {}
+        self._motion_hints: dict[int, ui.label] = {}
+        hint = empty_hint(self._board())
         with ui.row().classes("w-full items-stretch"):
             for sensor, spec in MOTION_PLOTS.items():
-                with ui.card().classes("col").style("min-width: 14rem"):
-                    ui.label(f"{spec.label} (0x{sensor:02X})").classes("text-lg")
+                with self._card().classes("col").style("min-width: 14rem"):
+                    self._header(f"{spec.label} (0x{sensor:02X})", "show_chart")
                     self.motion_notes[sensor] = ui.label().classes(
-                        "text-sm text-grey",
+                        "text-caption text-grey-5",
+                    )
+                    self._motion_hints[sensor] = ui.label(hint).classes(
+                        "text-caption text-grey-4",
                     )
                     self.motion[sensor] = ui.echart(
                         options=motion_options(sensor, None),
@@ -794,73 +955,151 @@ class Page:
 
     def _build_calibration(self) -> None:
         """Build the calibration state and the tare and calibrate controls."""
-        ui.label("Accuracy and calibration").classes("text-lg")
-        self._calibration_accuracy = ui.label()
-        self._calibration_high = ui.label()
-        self.calibration = ui.label()
-        self.response = ui.label().classes("text-sm text-grey")
+        with (
+            self._header("Accuracy and calibration", "tune"),
+            self._info("accuracy-levels"),
+        ):
+            ui.label(
+                "The hub's accuracy estimate for each sensor: unreliable, low, "
+                "medium or high (1000-3927 §3.1.5).",
+            )
+        self._accuracy_chips: dict[int, ui.chip] = {}
+        with ui.grid(columns="auto 1fr").classes("w-full items-center gap-y-1"):
+            for sensor, name in _CALIBRATED_SENSORS:
+                ui.label(name).classes("text-body2")
+                self._accuracy_chips[sensor] = (
+                    ui.chip(
+                        _NOT_REPORTING,
+                        color=MUTED_TONE.colour,
+                        text_color=MUTED_TONE.text_colour,
+                    )
+                    .props("square dense")
+                    .classes("justify-self-start")
+                    .mark(f"accuracy-{name}")
+                )
+        with self._banner(
+            "positive",
+            "verified",
+            "high-banner",
+        ) as self._calibration_banner:
+            # The line is a lower-case phrase; the banner sets it as a
+            # sentence by capitalising its first letter.
+            self._calibration_high = ui.label().classes(
+                "text-subtitle2 text-weight-medium first-letter:uppercase",
+            )
+        with (
+            ui.expansion("What the accuracy means", icon="help_outline")
+            .props("dense")
+            .classes("w-full text-grey-5")
+            .mark("accuracy-note")
+        ):
+            ui.label(_CALIBRATION_ACCURACY_NOTE).classes("text-body2")
+        self._section("Calibration state")
+        self.calibration = ui.label().classes("text-body2")
+        self.response = ui.label().classes("text-caption text-grey-5 font-mono")
+        self._section("Procedure (1000-3927 §3.2)")
         ui.label("To calibrate, with the routines switched on:").classes(
-            "text-sm",
+            "text-body2",
         )
-        for step in _CALIBRATION_PROCEDURE:
-            ui.label(step).classes("text-sm")
-        ui.label(_CALIBRATION_ACCURACY_NOTE).classes("text-sm text-grey")
-        with ui.row():
-            self.axes = ui.select(
-                options=dict(TARE_AXES_NAMES),
-                value=0x7,
-                label="tare axes",
-            )
-            self.basis = ui.select(
-                options=dict(TARE_BASIS_NAMES),
-                value=0,
-                label="tare basis",
-            )
-            self.tare = self._board_control(
-                "Tare",
-                self._tare_clicked,
-            ).mark("tare")
-        with ui.row():
+        for number, step in enumerate(_CALIBRATION_PROCEDURE, start=1):
+            with ui.row().classes("w-full items-start no-wrap"):
+                ui.badge(str(number), color="primary").props("rounded")
+                ui.label(step).classes("text-body2 col")
+        self._section("Routines")
+        with ui.row().classes("w-full items-center"):
             self.accel = ui.switch("accelerometer", value=True).mark("accel")
             self.gyro = ui.switch("gyroscope", value=False).mark("gyro")
             self.mag = ui.switch("magnetometer", value=True).mark("mag")
-            self.calibrate = self._board_control(
-                "Calibrate",
-                self._calibrate_clicked,
-            ).mark("calibrate")
-            self.calget = self._board_control(
-                "Read calibration state",
-                self._calget_clicked,
-            ).mark("calget")
-        ui.label(_CALIBRATION_GYROSCOPE_CAUTION).classes("text-sm")
+        with ui.row().classes("w-full items-start no-wrap text-warning"):
+            ui.icon("warning", size="xs")
+            ui.label(_CALIBRATION_GYROSCOPE_CAUTION).classes("text-body2 col")
+        with ui.row().classes("w-full items-center"):
+            self.calibrate = (
+                self._board_control("Calibrate", self._calibrate_clicked)
+                .props("icon=tune")
+                .mark("calibrate")
+            )
+            self.calget = (
+                self._board_control(
+                    "Read calibration state",
+                    self._calget_clicked,
+                )
+                .props("icon=download outline")
+                .mark("calget")
+            )
         ui.label(
             "Calibrate also turns the planar-accelerometer and on-table routines off.",
-        ).classes("text-sm text-grey")
+        ).classes("text-caption text-grey-5")
+        self._section("Tare")
+        with ui.row().classes("w-full items-end"):
+            self.axes = (
+                ui.select(
+                    options=dict(TARE_AXES_NAMES),
+                    value=0x7,
+                    label="tare axes",
+                )
+                .props("dense outlined")
+                .classes("col")
+            )
+            self.basis = (
+                ui.select(
+                    options=dict(TARE_BASIS_NAMES),
+                    value=0,
+                    label="tare basis",
+                )
+                .props("dense outlined")
+                .classes("col")
+            )
+            self.tare = (
+                self._board_control("Tare", self._tare_clicked)
+                .props("icon=center_focus_strong")
+                .mark("tare")
+            )
 
     def _build_recording(self) -> None:
         """Build the record button and its state line."""
-        self.recording_state = ui.label()
+        with ui.row().classes("w-full items-center no-wrap"):
+            self._recording_chip = (
+                ui.chip(
+                    _RECORDING_IDLE,
+                    icon="fiber_manual_record",
+                    color=MUTED_TONE.colour,
+                    text_color=MUTED_TONE.text_colour,
+                )
+                .props("square dense")
+                .mark("recording-chip")
+            )
+            self.recording_state = ui.label().classes("text-body2 col")
         with ui.row():
-            self.record_start = self._any_control(
-                "Start",
-                self._record_start_clicked,
-            ).mark("record-start")
-            self.record_stop = self._any_control(
-                "Stop",
-                self._record_stop_clicked,
-            ).mark("record-stop")
+            self.record_start = (
+                self._any_control("Start", self._record_start_clicked)
+                .props("icon=fiber_manual_record color=negative")
+                .mark("record-start")
+            )
+            self.record_stop = (
+                self._any_control("Stop", self._record_stop_clicked)
+                .props("icon=stop outline")
+                .mark("record-stop")
+            )
 
     def _build_replay(self) -> None:
         """Build the replay progress and its hold and restart controls."""
-        self.progress = ui.label()
+        self.progress = ui.label().classes("text-body2")
+        self._progress_bar = ui.linear_progress(
+            value=0.0,
+            show_value=False,
+        ).props("rounded size=8px")
         with ui.row():
-            self.hold = self._any_control("Hold", self._hold_clicked).mark(
-                "hold",
+            self.hold = (
+                self._any_control("Hold", self._hold_clicked)
+                .props("icon=pause")
+                .mark("hold")
             )
-            self.restart = self._any_control(
-                "Restart",
-                self._restart_clicked,
-            ).mark("restart")
+            self.restart = (
+                self._any_control("Restart", self._restart_clicked)
+                .props("icon=replay outline")
+                .mark("restart")
+            )
 
     def refresh(self) -> None:
         """Read the sources and update every widget; nothing here raises."""
@@ -888,10 +1127,7 @@ class Page:
             self._health_rows = rows
             self.health.rows = rows
         self._refresh_motion(current)
-        self._calibration_accuracy.set_text(_calibration_accuracy_text(current))
-        self._calibration_high.set_text(
-            _calibration_high_text(current, self._switched_on()),
-        )
+        self._refresh_accuracy(current)
         self.calibration.set_text(calibration_text(current.calibration))
         self.response.set_text(response_text(current.response_line))
         if sources.recording is not None:
@@ -929,6 +1165,17 @@ class Page:
         )
         limit = max(_STALL_SECONDS, 2 * slowest / _MICROSECONDS)
         self.stall.set_text(_stall_text(silent) if silent > limit else "")
+        self._stall_alert.set_visibility(bool(self.stall.text))
+
+    def _refresh_accuracy(self, current: Snapshot) -> None:
+        """Colour each accuracy chip by its level and show the high banner."""
+        for sensor, (text, level) in _calibration_accuracy(current).items():
+            chip = self._accuracy_chips[sensor]
+            chip.set_text(text)
+            _paint(chip, accuracy_tone(level))
+        high = _calibration_high_text(current, self._switched_on())
+        self._calibration_high.set_text(high)
+        self._calibration_banner.set_visibility(bool(high))
 
     def _switched_on(self) -> set[int]:
         """Return the sensors whose calibration switch is on."""
@@ -958,17 +1205,25 @@ class Page:
         )
         self.reference.set_text(reference_text(sensor))
         self.convention.set_text(convention_text(sensor))
+        self._euler_source.set_text(f"from {sensor_name(sensor)}")
+        orientation = None if stats is None else orientation_of(stats.latest.values)
+        for readout, text in zip(
+            self._readouts,
+            euler_readouts(orientation),
+            strict=True,
+        ):
+            readout.set_text(text)
         if stats is None:
             self.orientation_state.set_text(missing_rotation_text(sensor))
             self.euler.set_text(euler_label(sensor, None, False))
-            return
-        orientation = orientation_of(stats.latest.values)
-        if orientation is None:
+        elif orientation is None:
             self.orientation_state.set_text(_NO_ORIENTATION)
+            self.euler.set_text(euler_label(sensor, None, True))
         else:
             self.orientation_state.set_text("")
             self.board.rotate_R([list(row) for row in orientation.matrix])
-        self.euler.set_text(euler_label(sensor, orientation, True))
+            self.euler.set_text(euler_label(sensor, orientation, True))
+        self._orientation_empty.set_visibility(bool(self.orientation_state.text))
 
     def _refresh_motion(self, current: Snapshot) -> None:
         """Redraw each plot whose sensor has a new sample, at most 10 Hz.
@@ -986,6 +1241,7 @@ class Page:
             sample = latest.get(sensor)
             if sample is None:
                 self.motion_notes[sensor].set_text(no_motion_text(sensor))
+                self._motion_hints[sensor].set_visibility(True)
                 continue
             if self._drawn.get(sensor) == (sample.time_us, sample.seq):
                 continue
@@ -1003,11 +1259,17 @@ class Page:
                 if motion is None
                 else motion_window_text(sensor),
             )
+            self._motion_hints[sensor].set_visibility(motion is None)
 
     def _refresh_recording(self, recording: RecordingSurface) -> None:
         active = recording.active()
         self.recording_state.set_text(
             recording_text(active, recording.name(), recording.failure()),
+        )
+        self._recording_chip.set_text(_RECORDING_LIVE if active else _RECORDING_IDLE)
+        _paint(
+            self._recording_chip,
+            _RECORDING_TONE if active else MUTED_TONE,
         )
         if active:
             self.record_start.disable()
@@ -1016,15 +1278,23 @@ class Page:
 
     def _refresh_replay(self, replay: ReplaySurface) -> None:
         paused = replay.paused()
-        self.progress.set_text(progress_text(replay.progress(), paused))
+        progress = replay.progress()
+        self.progress.set_text(progress_text(progress, paused))
+        # Rounded to whole percent, so the bar is sent at most once a percent.
+        self._progress_bar.set_value(round(progress, 2))
         self.hold.set_text("Resume" if paused else "Hold")
+        self.hold.props(f"icon={'play_arrow' if paused else 'pause'}")
 
     def _board_control(self, text: str, handler: Callable[[], None]) -> ui.button:
         """Build a button that needs a board, disabled when there is none."""
         button = ui.button(text, on_click=handler)
-        if self._sources.commands is None:
+        if not self._board():
             button.disable()
         return button
+
+    def _board(self) -> bool:
+        """Whether the page has a board to command."""
+        return self._sources.commands is not None
 
     def _any_control(self, text: str, handler: Callable[[], None]) -> ui.button:
         """Build a button that works whatever the source is."""
@@ -1119,6 +1389,12 @@ class Page:
             replay.restart()
         except TransportError as error:
             self._say(str(error))
+
+
+def _paint(chip: ui.chip, tone: Tone) -> None:
+    """Colour `chip`; NiceGUI sends a colour only when it changes."""
+    chip.set_background_color(tone.colour)
+    chip.set_text_color(tone.text_colour)
 
 
 def build_page(sources: Sources) -> Page:

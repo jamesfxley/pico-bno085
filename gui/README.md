@@ -123,25 +123,41 @@ disabled and the line under the header says why.
 
 ## The panels
 
-The page has two columns. The live column, on the left, holds the connection
-bar, the command-path line with Retry, the two status lines, the board
-orientation view beside the Euler readouts, and the three motion plots in
-one row below them; it never changes with the controls. The controls sit in
-one tab panel on the right, one tab visible at a time: Sensors, Health,
-Calibration, and Recording and Replay when the launcher gave `--record-dir`
-or `--replay`. The page opens on Replay when there is a replay, otherwise on
+The page has a header and two columns. The live column, on the left, holds
+the command-path line with Retry, the silence alert, the note line, the board
+orientation card beside the Euler card, the three motion plot cards in one
+row below them, and the summary line at the foot; it never changes with the
+controls. The controls sit in one tab panel on the right, one tab visible at
+a time: Sensors, Health, Calibration, and Recording and Replay when the
+launcher gave `--record-dir` or `--replay`. The page opens on Replay when there is a replay, otherwise on
 Recording when there is a recording, and otherwise on Sensors. In a window
 narrower than Quasar's medium breakpoint (1024 px) the tab panel falls below
 the live column, and the plots and the orientation view wrap onto separate
 lines when a row is too narrow for them. The layout uses NiceGUI's own
-elements and Quasar classes only.
+elements with Quasar and Tailwind classes and props only, and a few lines of
+CSS set from Python.
 
-The connection bar names the source and shows the session state, its line
-count and any line dropped for being too long. The line under the header
-shows the command path: the phase, the reply being waited for, the queue
-depth and the last refusal, timeout or restart.
+The look is shared by every family GUI (`pico_gui.theme`). The scheme is
+dark, with a slate page, slightly lighter cards, one blue accent and four
+state colours: green for a good state, red for a fault, blue for
+information and amber for a caution. One padding and one gap set the
+spacing of every card, row and column. Each card has a header row with an
+icon and a title. Explanations sit out of the reading path, in an
+information icon's tooltip or in a collapsed section. The session state,
+each accuracy and the recording state are coloured chips, and the silence
+warning and the high-accuracy line are banners. The icons are Material
+Icons, which NiceGUI serves from its own package, so the page loads no asset
+from outside its own server.
 
-Under that line a warning in red reads "No sensor data for" a number of
+The header names the instrument, BNO085, and the source. The session state
+is a chip at its right end, coloured by state with an icon: grey for idle,
+green for connected, blue for ended and red for failed. Beside the chip,
+in smaller text, are a failure's detail, the line count and any line
+dropped for being too long. The line under the header shows the command
+path: the phase, the reply being waited for, the queue depth and the last
+refusal, timeout or restart.
+
+Under that line a red alert banner reads "No sensor data for" a number of
 seconds. It shows when the command path is live, this session has enabled a
 sensor and the host has seen no new sensor line for longer than twice the
 bench's one-second `run` renewal, 2 s, or twice the slowest report interval
@@ -150,7 +166,8 @@ sensor line, or from the moment the first sensor was enabled or the path
 became live. The replies of the bench do not reset it, and nor does a line
 that exactly repeats a sensor's latest event time and sequence number. It
 states how long the sensor data has been absent and asserts no cause. It
-clears at the next sensor line, and a replay never shows it.
+clears at the next sensor line, and a replay never shows it. Below it, the
+note line gives the reason a control refused its input.
 
 The Sensors tab shows a table that lists each sensor that has reported, with the
 state the session commanded, the commanded rate beside the delivered rate, the
@@ -162,7 +179,9 @@ marks unconfirmed; the interval input takes the report interval in microseconds
 and Enable sends `cfg <id_hex> <us>`, Disable sends `off <id_hex>`. An interval
 of zero is refused: a report interval of zero turns the sensor off (1000-3625
 §5.4.1), which `cfg` would do while the bench keeps the sensor's desired entry,
-so the panel disables with `off`.
+so the panel disables with `off`. Before any sensor reports, the Sensors and
+Health tables say so and what to do next: enable a sensor in the Sensors tab
+with a board, or wait for the recording in a replay.
 
 The board orientation panel shows a board turning in a three-dimensional
 view, built from the same stream and sending no command of its own. The
@@ -173,7 +192,9 @@ reference; or the gyro-integrated rotation vector (`2A`), whose reference
 frame the specification leaves UNCONFIRMED (LP-6). Selecting a source
 sends no command: the view takes that source's latest sample at each
 page refresh, and a source that has printed nothing leaves a note naming
-the sensor to enable. The view draws the device frame of LP-6 — X to the
+the sensor to enable. The reference of the selected source and the
+caveat below sit in the card's collapsed Reference frame section. The view
+draws the device frame of LP-6 — X to the
 right, Y along the face, Z out of the front face — on the scene's own
 X, Y and Z. LP-6 does not confirm the direction of the rotation the
 quaternion expresses or the axes of its reference frame, so the board may
@@ -181,8 +202,12 @@ show the inverse orientation. The drawn board is a schematic box, long along X
 and short along Y; it stands for no particular breakout, so the axis arrows, not
 the outline, are the reference.
 
-The Euler readouts show the selected source's angles in degrees as
-intrinsic Z-Y′-X″ angles: yaw about Z, then pitch about the new Y, then
+The Euler card shows yaw, pitch and roll as three large readouts with
+fixed-width digits, in degrees to two decimals, under the name of the
+source they come from; each reads a dash while the source gives no
+orientation. A hidden line holds the same reading as one sentence for a
+screen reader. The convention sits in the card's information tooltip: the
+angles are intrinsic Z-Y′-X″ angles: yaw about Z, then pitch about the new Y, then
 roll about the newest X, with yaw and roll in (−180, 180] and pitch in
 [−90, 90]. At either end of the pitch range, where the yaw and the roll
 of one rotation are a single observable, roll reports zero and yaw takes
@@ -200,7 +225,8 @@ its line, so about 11 MiB when thirteen sensors report `V` lines and at most
 about 15 MiB when all thirteen report `G` lines. Each series is thinned to at
 most 300 points, keeping the newest, and a chart redraws only when its sensor
 has a new sample, at most 10 times a second. A sensor that has printed no `V`
-line, either nothing or only `E` lines, shows no samples and its identifier.
+line, either nothing or only `E` lines, shows no samples and its identifier,
+and a line under it says what to do next, as the empty tables do.
 Only a backward step of the event time of 400 µs or more starts a fresh window
 or counts as a fault; PR-3 allows smaller steps, which stay inversions. An
 unflagged step of that size is a reconstruction fault under PR-3: the health
@@ -232,11 +258,14 @@ and nothing is compared across a `# ready` or `# run` boundary, where the
 hub's counters may have reset.
 
 The Calibration tab shows the current accuracy of the accelerometer, gyroscope
-and magnetometer (unreliable, low, medium or high, 1000-3927 §3.1.5), the last
-`# cal` response decoded per LP-7, with the status and each routine's state, and
-the last command response line as it was received. When every sensor whose
-switch is on reports high accuracy, one more line names them and says that the
-hub reports it. The gyroscope switch starts off, so the line covers the
+and magnetometer (unreliable, low, medium or high, 1000-3927 §3.1.5) as one
+chip per sensor, coloured from red for unreliable through orange and amber to
+green for high; a sensor that is not reporting, or whose latest line is a G
+line, has a grey chip. When every sensor whose switch is on reports high
+accuracy, a green banner names them and says that the hub reports it. Below
+it, a collapsed section explains what the accuracy means. The tab then gives
+the last `# cal` response decoded per LP-7, with the status and each routine's
+state, and the last command response line as it was received. The gyroscope switch starts off, so the line covers the
 accelerometer and the magnetometer until the gyroscope is switched on; with no
 switch on there is no line. The line goes when any of those sensors falls below
 high or stops reporting. A sensor stops reporting when it has no sample in the
@@ -250,9 +279,12 @@ A `# ready` line clears the decoded response, which then reads "no calibration
 response since the hub last became ready", because the hub's calibration
 settings, the routines switched on, do not persist across a reset (1000-3927
 §3.1.1). Read calibration state fills the response again. The tab also gives the
-calibration procedure of 1000-3927 §3.2 for each sensor. The gyroscope switch
+calibration procedure of 1000-3927 §3.2 for each sensor as numbered steps,
+then the routine switches with Calibrate and Read calibration state, then the
+tare controls. The gyroscope switch
 starts off: gyroscope calibration needs the tremor of a hand and can cause drift
-without it (§3.1.3), so a board on a bench should leave it off. The tare
+without it (§3.1.3), so a board on a bench should leave it off; this caution
+stands in amber under the switches. The tare
 controls take the axes, 7 for X, Y and Z or 4 for Z alone, and the basis, the
 rotation vector the tare is taken against: rotation, game rotation, geomagnetic
 rotation, gyro-integrated rotation, ARVR-stabilised rotation or ARVR-stabilised
@@ -272,7 +304,8 @@ panels leave all of them to a terminal on the bench.
 
 The Recording tab appears when the launcher was given `--record-dir`. Start
 opens a file whose name is generated from the time, so no name is typed into the
-browser, and shows the file being written; while a recording runs, Start is
+browser, and shows the file being written beside a red recording chip, which
+is grey while idle; while a recording runs, Start is
 disabled and a direct call to it refuses with the panel's message. Stop closes
 it and waits for a write in progress, so a stalled disk delays it. The tab then
 names the file written and the number of lines it holds, until the next
@@ -280,7 +313,7 @@ recording starts. A recording that cannot be written, for instance on a full
 disk, is noted in the panel and the session keeps reading.
 
 The Replay tab appears for `--replay`. It shows the fraction of the recording
-the pass has read, Hold pauses the pass where it stands, Resume continues it,
+the pass has read, as a percentage and as a bar, Hold pauses the pass where it stands, Resume continues it,
 and Restart stops the pass and reads the recording again into a fresh model;
 until new samples arrive the charts and the board keep their last drawing,
 although each note reads that there are no samples. A recording runs across

@@ -3,7 +3,8 @@
 
 from nicegui import ui
 
-from pico_gui.session import Status
+from pico_gui._bar import STATE_ICONS, counts_text, detail_text
+from pico_gui.session import State, Status
 from pico_gui.theme import STATE_COLOURS
 
 REFRESH_HZ = 30
@@ -23,31 +24,51 @@ def describe(status: Status) -> str:
     text = status.state.value
     if status.detail:
         text += f": {status.detail}"
-    text += f" ({status.lines} lines"
-    if status.dropped:
-        text += f", {status.dropped} too long and dropped"
-    return text + ")"
+    return f"{text} ({counts_text(status)})"
 
 
 class ConnectionBar:
-    """A header bar naming the data source and the connection state."""
+    """A header bar naming the data source and the connection state.
+
+    The state is a coloured chip; the failure detail and the line counts sit
+    beside it as secondary text.
+    """
 
     def __init__(self, source: str) -> None:
-        with ui.header().classes("items-center"):
-            ui.label(source).classes("text-lg")
+        with (
+            ui.header()
+            .classes("items-center q-px-md q-py-sm bg-dark")
+            .props(
+                "bordered",
+            )
+        ):
+            ui.icon("sensors", size="sm", color="primary")
+            ui.label(source).classes("text-h6 text-weight-medium")
             ui.space()
-            self._badge = ui.badge("idle")
+            self._detail = ui.label().classes("text-caption text-grey-5")
+            self._chip = (
+                ui.chip(
+                    State.IDLE.value,
+                    icon=STATE_ICONS[State.IDLE],
+                    color=STATE_COLOURS[State.IDLE],
+                    text_color="grey-1",
+                )
+                .props("square")
+                .mark("connection-state")
+            )
 
     def update(self, status: Status) -> None:
-        self._badge.set_text(describe(status))
-        self._badge.props(f"color={STATE_COLOURS[status.state]}")
+        self._chip.set_text(status.state.value)
+        self._chip.set_background_color(STATE_COLOURS[status.state])
+        self._chip.set_icon(STATE_ICONS[status.state])
+        self._detail.set_text(detail_text(status))
 
 
 class StatusLine:
-    """One line of text below the content."""
+    """One line of secondary text."""
 
     def __init__(self) -> None:
-        self._label = ui.label().classes("text-sm text-grey")
+        self._label = ui.label().classes("text-caption text-grey-5")
 
     def update(self, text: str) -> None:
         self._label.set_text(text)

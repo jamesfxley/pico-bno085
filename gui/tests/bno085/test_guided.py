@@ -32,7 +32,9 @@ class GuidedBench:
     Each `cfg` enables its sensor at once, each `cal` prints the hub's
     calibration response with the routines asked for, and `savedcd` its
     Save DCD response. `refuse` names a line the bench refuses instead,
-    and `raises` a line the controller refuses on the host.
+    and `raises` a line the controller refuses on the host. `silent` names
+    a line the bench takes without a response, and `waiting` a line the
+    controller holds until the hub is ready.
     """
 
     def __init__(self, monitor: Monitor) -> None:
@@ -43,11 +45,15 @@ class GuidedBench:
         self.detail = ""
         self.refuse = ""
         self.raises = ""
+        self.silent = ""
+        self.waiting = ""
 
     def submit(self, command: DeviceCommand) -> None:
         if command.line == self.raises:
             raise CommandError("the bus never came up, so the bench takes no command")
         self.submitted.append(command.line)
+        if command.line in {self.waiting, self.silent}:
+            return
         if command.line == self.refuse:
             self.detail = f"'{command.line}' was refused: # err not_ready"
             return
@@ -61,15 +67,18 @@ class GuidedBench:
             self.monitor.on_line(_DCD_RESPONSE, 0.0)
 
     def state(self) -> ControllerState:
+        held = bool(self.waiting) and self.waiting in self.submitted
         return ControllerState(
             Phase.LIVE,
-            True,
+            not held,
             True,
             frozenset(self.enabled),
             dict(self.commanded),
-            self.detail,
+            f"waiting for the hub to be ready for '{self.waiting}'"
+            if held
+            else self.detail,
             None,
-            0,
+            int(held),
         )
 
     def surface(self) -> CommandSurface:
@@ -279,7 +288,7 @@ async def test_the_save_is_sent_only_after_it_is_confirmed(user: User) -> None:
     assert bench.submitted[sent:] == ["savedcd"]
     page.refresh()
     assert only(user, ui.label, "guided-save-result").text == (
-        "the bench answered # ok; Save DCD response status 0, success"
+        "Save DCD response status 0, success"
     )
 
 
@@ -323,6 +332,14 @@ async def test_the_guided_widgets_are_sent_once_while_unchanged(
         only(user, ui.element, "step-accelerometer"),
         only(user, ui.button, "guided-back"),
         only(user, ui.button, "guided-cancel"),
+        only(user, ui.button, "calibrate"),
+        only(user, ui.button, "tare"),
+        *[
+            child
+            for marker in ("calibrate", "tare", "enable", "disable")
+            for child in only(user, ui.button, marker)
+            if isinstance(child, ui.tooltip)
+        ],
     ]
     sent: list[ui.element] = []
     for element in spied:
@@ -330,3 +347,138 @@ async def test_the_guided_widgets_are_sent_once_while_unchanged(
     page.refresh()
     page.refresh()
     assert sent == []
+
+
+LOCKED_WHILE_RUNNING = ("calibrate", "enable", "disable")
+
+
+def enabled(user: User, marker: str) -> bool:
+    return bool(only(user, ui.button, marker).enabled)
+
+
+def tip_on(user: User, marker: str) -> bool:
+    """Whether the button's flow tooltip is armed to show."""
+    (tip,) = [
+        child
+        for child in only(user, ui.button, marker)
+        if isinstance(child, ui.tooltip)
+    ]
+    assert "guided calibration" in tip.text
+    return "no-parent-event" not in tip.props
+
+
+async def test_the_controls_the_flow_would_disturb_are_off_while_it_runs(
+    user: User,
+) -> None:
+    page, _, _ = await guided_page(user)
+    for marker in (*LOCKED_WHILE_RUNNING, "tare"):
+        assert enabled(user, marker), marker
+        assert not tip_on(user, marker), marker
+    assert enabled(user, "calget")
+    bench_started = user.find(kind=ui.button, marker="guided-start")
+    bench_started.click()
+    # Preparing: the first command is out and the rest wait.
+    assert status(user).startswith("Preparing the hub")
+    for marker in (*LOCKED_WHILE_RUNNING, "tare"):
+        assert not enabled(user, marker), marker
+        assert tip_on(user, marker), marker
+    assert enabled(user, "calget")
+    prepare(page)
+    # A step: the tare does not touch the calibration, so it is back.
+    assert is_current(user, "accelerometer")
+    for marker in LOCKED_WHILE_RUNNING:
+        assert not enabled(user, marker), marker
+    assert enabled(user, "tare")
+    assert not tip_on(user, "tare")
+    user.find(kind=ui.button, marker="guided-cancel").click()
+    for marker in (*LOCKED_WHILE_RUNNING, "tare"):
+        assert enabled(user, marker), marker
+        assert not tip_on(user, marker), marker
+
+
+async def test_the_controls_return_at_the_summary_and_lock_while_the_save_sends(
+    user: User,
+) -> None:
+    page, bench, _ = await guided_page(user)
+    bench.silent = "savedcd"
+    user.find(kind=ui.button, marker="guided-start").click()
+    prepare(page)
+    user.find(kind=ui.button, marker="guided-skip").click()
+    user.find(kind=ui.button, marker="guided-skip").click()
+    for marker in LOCKED_WHILE_RUNNING:
+        assert enabled(user, marker), marker
+    assert enabled(user, "guided-save")
+    user.find(kind=ui.button, marker="guided-save").click()
+    user.find(kind=ui.button, marker="guided-save-confirm").click()
+    assert not enabled(user, "guided-save")
+    assert only(user, ui.label, "guided-save-result").text == (
+        "saving: sent 'savedcd', waiting for the bench to answer"
+    )
+    for marker in LOCKED_WHILE_RUNNING:
+        assert not enabled(user, marker), marker
+    page.refresh()
+    assert enabled(user, "guided-save")
+    assert only(user, ui.label, "guided-save-result").text == (
+        "sent 'savedcd'; the Save DCD response has not arrived"
+    )
+    for marker in LOCKED_WHILE_RUNNING:
+        assert enabled(user, marker), marker
+
+
+async def test_a_step_stops_when_its_sensor_is_switched_off(user: User) -> None:
+    page, bench, _ = await guided_page(user)
+    user.find(kind=ui.button, marker="guided-start").click()
+    prepare(page)
+    bench.enabled.discard(1)
+    page.refresh()
+    assert status(user) == "Stopped: the accelerometer was switched off"
+    assert enabled(user, "calibrate")
+
+
+async def test_a_step_stops_when_the_hub_resets(user: User) -> None:
+    page, _, monitor = await guided_page(user)
+    user.find(kind=ui.button, marker="guided-start").click()
+    prepare(page)
+    monitor.on_line("# ready", 0.0)
+    page.refresh()
+    assert status(user).startswith("Stopped: the hub was reset")
+    assert "§3.1.1" in status(user)
+
+
+async def test_the_wait_for_the_calibration_response_names_its_ways_out(
+    user: User,
+) -> None:
+    page, bench, _ = await guided_page(user)
+    bench.silent = "cal 1 0 1"
+    user.find(kind=ui.button, marker="guided-start").click()
+    prepare(page)
+    text = status(user)
+    assert text.startswith("Preparing the hub: waiting for its calibration response")
+    assert "no time limit" in text
+    assert "Cancel" in text
+    assert "Read calibration state" in text
+    assert "matching response ends the wait" in text
+
+
+async def test_the_wait_for_ready_is_not_shown_as_sending(user: User) -> None:
+    page, bench, _ = await guided_page(user)
+    bench.waiting = "cal 1 0 1"
+    user.find(kind=ui.button, marker="guided-start").click()
+    prepare(page)
+    assert status(user) == (
+        "Preparing the hub, 4 of 4: waiting for the hub's '# ready' before 'cal 1 0 1'"
+    )
+
+
+async def test_a_silent_sensor_shows_that_it_is_not_reporting(user: User) -> None:
+    page, _, monitor = await guided_page(user)
+    user.find(kind=ui.button, marker="guided-start").click()
+    prepare(page)
+    state = only(user, ui.label, "step-state-accelerometer")
+    assert state.text == "current step: the sensor is not reporting"
+    say(monitor, 1, 1_000_000, 3)
+    page.refresh()
+    for time_us in (1_010_000, 1_020_000):
+        say(monitor, 1, time_us, 3)
+    page.refresh()
+    assert state.text == "current step: high held 0.0 s of 2 s"

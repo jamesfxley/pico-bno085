@@ -336,30 +336,66 @@ columns of the steps not taken are hidden and the others are numbered in turn.
 The current step's column is outlined in magenta, and under its procedure a bar
 and a line show how long the hub has reported high accuracy for that sensor.
 The step passes once the hub has reported high continuously for 2 s, measured
-on the event times of the sensor's own samples, so a stream that has stopped
-adds nothing to the hold. A sample below high, or an event time that steps
-back, starts the hold again, and only samples that arrived while the step was
-current count. Back returns to the previous step and starts its hold again,
-Skip leaves a step unpassed, and Cancel ends the flow; a command already sent
-stays with the command path. The steps are fixed when Start is pressed, so a
+on the event times of the sensor's own samples. A sample below high, an event
+time that steps back, or a gap of more than 100 ms between two samples of the
+sensor, ten report intervals at 10,000 µs and a value chosen here, not one the
+specification gives, starts the hold again, as does the last sample the flow
+saw leaving the retained history. Only samples that arrived while the step was
+current count. When the page sees the sensor's stream silent, the Sensors
+table's window empty or the stall warning showing, the step reads "the sensor
+is not reporting" and the hold is zero; the page cannot tell a stream that
+stopped on every sensor at once from the window, so it takes the stall warning
+as well. Back returns to the previous step and starts its hold again, Skip
+leaves a step unpassed, and Cancel ends the flow; a command already sent
+stays with the command path, and the three 100 Hz report intervals Start set
+stay in place, because Cancel restores nothing. The steps are fixed when Start is pressed, so a
 switch moved later changes neither the steps nor the routines. After the last
 step a summary lists each step's result, reached high and held or skipped,
 beside the level the hub reports now, which can have fallen since. The summary
 offers Save to flash, which asks for a confirmation stating that the hub saves
 the dynamic calibration data it holds now to its flash record system (Save DCD,
 1000-3625 §6.4.5), and sends `savedcd` only once confirmed. Beside it the panel
-shows a refusal with the bench's `# err` reply, or the `# ok` reply and then
-the status of the next Save DCD response, 0 for success. Saving is optional:
+says that `savedcd` was sent, and shows a refusal with the command path's
+reason, which carries the bench's `# err` reply. It claims no acceptance until
+the hub's Save DCD response arrives, because LP-7 prints that `# dcd` line only
+for an accepted command; the line shows its status, 0 for success. The model
+keeps one response line, so a second `# dcd` line identical to the last
+response line before the save, or a `# cal` or `# resp` line that replaces it
+before the page reads it, is not seen as a response; and a retried save whose
+refusal is worded as the one before reads as a refusal, because the command
+path keeps its detail until another replaces it, so the page shows the
+refusal until the `# dcd` line arrives. Saving is optional:
 the summary quotes 1000-3927 §3.4, by which the hub stores updated calibration
 data in RAM every 5 seconds and, at a reset other than power-up, keeps the last
 stored data in flash. Close ends the flow from the summary.
 
+While the flow runs, which is while it prepares the hub, during a step and
+while the save is being sent, Calibrate and the Sensors view's Enable and
+Disable are disabled in the dashed inactive style, with a tooltip that names
+the guided calibration; Tare is disabled while the hub is prepared, because an
+accepted command replaces the bench's single wait for a response (LP-7) and a
+`tare` would end the wait for the `cal` response. Read calibration state stays
+on: its response is of the same kind as `cal`'s, and one that matches the
+routines chosen ends the flow's wait. The flow waits for the hub's calibration
+response with no time limit, because the response can be lost silently (LP-7)
+and no time for it is documented; its status line names Cancel and Read
+calibration state as the ways out. While `cal` waits for the hub's `# ready`
+the status line says so. During a step the flow stops with its reason when the
+step's sensor leaves the enabled set, when the command path is no longer live,
+and when the hub's calibration response is gone, which a `# ready` line
+causes, or names other routines than the ones chosen; the settings do not
+persist across a reset (1000-3927 §3.1.1) and the flow does not send `cal`
+again. A Disable, a reset or a manual `cal` from a terminal is handled this
+way; a tare is not a fault during a step, because it leaves the calibration
+alone.
+
 Commands the panels do not offer: `info`, which prints the constants the bench
 harness needs and has no use in a panel, `stat` and `heap`, read-only reports a
 terminal session serves as well, `flush`, which asks a batching sensor to
-deliver at once, and `tarepersist`, `savedcd`, `pdcd`, `cleardcd`, `reset`,
-`boot` and `trace`, which write the hub's flash or disrupt the session. The
-panels leave all of them to a terminal on the bench.
+deliver at once, and `tarepersist`, `pdcd`, `cleardcd`, `reset`, `boot` and
+`trace`, which write the hub's flash or disrupt the session. The panels leave
+all of them to a terminal on the bench. `savedcd` also writes the hub's flash;
+the page offers it only in the guided flow's summary, behind a confirmation.
 
 The Session view holds the recording panel when the launcher was given
 `--record-dir`. Start opens a file whose name is generated from the time, so no

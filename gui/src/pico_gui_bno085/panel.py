@@ -211,10 +211,17 @@ _SAVE_CONFIRM = (
 )
 # The quotation is the wording of 1000-3927 §3.4.
 _DCD_NOTE = (
-    "Saving is optional. The hub also keeps the data itself: “The BNO08X "
+    "Saving is optional. The hub keeps the data in RAM itself: “The BNO08X "
     "stores updated Dynamic Calibration Data (DCD) to RAM frequently (every 5 "
     "seconds). At non-power-up reset, the hub will persist the last-stored DCD "
     "from RAM to FRS.” (1000-3927 §3.4)"
+)
+_FLOW_LOCK = (
+    "The guided calibration is using the bench; Cancel or finish it to use this."
+)
+_FLOW_PREPARING_LOCK = (
+    "The guided calibration is preparing the hub; a tare now would replace "
+    "the wait for its calibration response."
 )
 _HIGH_ACCURACY = 3
 _CALIBRATED_SENSORS = (
@@ -746,6 +753,7 @@ class Page:
         self._samples_seen: tuple[tuple[int, int, int], ...] = ()
         self._data_at: float | None = None
         self._guide = Guide()
+        self._flow_tips: dict[int, ui.tooltip] = {}
         apply_theme()
         self.bar = ConnectionBar(sources.label, title=_INSTRUMENT)
         with ui.column().classes("w-full gap-3"):
@@ -1379,7 +1387,11 @@ class Page:
                 ui.label(_CALIBRATION_GYROSCOPE_CAUTION).classes("text-caption col")
             with ui.row().classes("w-full items-center"):
                 self.calibrate = (
-                    self._board_control("Calibrate", self._calibrate_clicked)
+                    self._board_control(
+                        "Calibrate",
+                        self._calibrate_clicked,
+                        flow_tip=_FLOW_LOCK,
+                    )
                     .props("unelevated color=primary text-color=dark icon=tune")
                     .mark("calibrate")
                 )
@@ -1422,7 +1434,11 @@ class Page:
                 .classes("w-full")
             )
             self.tare = (
-                self._board_control("Tare", self._tare_clicked)
+                self._board_control(
+                    "Tare",
+                    self._tare_clicked,
+                    flow_tip=_FLOW_PREPARING_LOCK,
+                )
                 .props(
                     "unelevated color=primary text-color=dark icon=center_focus_strong",
                 )
@@ -1463,12 +1479,20 @@ class Page:
                     .style("width: 12rem")
                 )
                 self.enable = (
-                    self._board_control("Enable", self._enable_clicked)
+                    self._board_control(
+                        "Enable",
+                        self._enable_clicked,
+                        flow_tip=_FLOW_LOCK,
+                    )
                     .props("unelevated color=primary text-color=dark icon=play_arrow")
                     .mark("enable")
                 )
                 self.disable = (
-                    self._board_control("Disable", self._disable_clicked)
+                    self._board_control(
+                        "Disable",
+                        self._disable_clicked,
+                        flow_tip=_FLOW_LOCK,
+                    )
                     .props("outline color=primary icon=stop")
                     .mark("disable")
                 )
@@ -1677,7 +1701,10 @@ class Page:
         guide = self._guide
         sensor = guide.current
         if sensor is not None:
-            guide.observe(self._sources.history(sensor))
+            guide.observe(
+                self._sources.history(sensor),
+                sensor in _reporting(current) and not self.stall.text,
+            )
         stage = guide.stage
         running = guide.running
         self.guided_status.set_text(self._guided_status())
@@ -1719,23 +1746,58 @@ class Page:
             self._summary_levels[sensor].set_text(f"now {word}")
             self._summary_levels[sensor].classes(replace=_level_word_classes(level))
         self._guided_summary.set_visibility(stage is Stage.SUMMARY)
+        self._lock_for_guide()
         self.guided_save.set_enabled(guide.can_save())
         self.guided_saved.set_text(guide.save_text(current.response_line))
+
+    def _lock_for_guide(self) -> None:
+        """Disable the controls that would disturb the flow, with a tooltip.
+
+        Calibrate and the Sensors view's Enable and Disable are off while the
+        flow needs the command path. Tare is off while the flow prepares the
+        hub, because an accepted `tare` replaces the wait for the `cal`
+        response (LP-7) and the flow would wait for ever. Read calibration
+        state stays on: its response is the same kind as `cal`'s and, if it
+        matches the routines chosen, ends the wait.
+        """
+        if not self._board():
+            return
+        guide = self._guide
+        for button, locked in (
+            (self.calibrate, guide.locked),
+            (self.enable, guide.locked),
+            (self.disable, guide.locked),
+            (self.tare, guide.preparing),
+        ):
+            button.set_enabled(not locked)
+            tip = self._flow_tips[button.id]
+            if locked:
+                tip.props(remove="no-parent-event")
+            else:
+                tip.props(add="no-parent-event")
+
+    def _preparing_status(self) -> str:
+        """Return the state line while the flow prepares the hub."""
+        guide = self._guide
+        if guide.awaiting_response:
+            return (
+                "Preparing the hub: waiting for its calibration response, "
+                "which reports the routines on. It can be lost silently "
+                "(LP-7), so there is no time limit: Cancel ends the flow, "
+                "and Read calibration state asks again, its matching "
+                "response ends the wait."
+            )
+        where = f"Preparing the hub, {guide.prepared + 1} of {guide.preparation}: "
+        if guide.awaiting_ready:
+            return where + f"waiting for the hub's '# ready' before '{guide.sending}'"
+        return where + f"sending '{guide.sending}'"
 
     def _guided_status(self) -> str:
         """Return the guided flow's state line."""
         guide = self._guide
         stage = guide.stage
         if stage is Stage.PREPARING:
-            if guide.awaiting_response:
-                return (
-                    "Preparing the hub: waiting for its calibration response, "
-                    "which reports the routines on"
-                )
-            return (
-                f"Preparing the hub, {guide.prepared + 1} of {guide.preparation}: "
-                f"sending '{guide.sending}'"
-            )
+            return self._preparing_status()
         if stage is Stage.STEP:
             sensor = guide.steps[guide.index]
             return (
@@ -1764,7 +1826,11 @@ class Page:
             return 0.0, "to come"
         held = guide.held_us
         if held == 0:
-            return 0.0, "current step: waiting for high accuracy"
+            return 0.0, (
+                "current step: the sensor is not reporting"
+                if guide.silent
+                else "current step: waiting for high accuracy"
+            )
         text = (
             f"current step: high held {held / _MICROSECONDS:.1f} s of "
             f"{guide.hold_us / _MICROSECONDS:g} s"
@@ -1909,13 +1975,28 @@ class Page:
         self.hold.set_text("Resume" if paused else "Hold")
         self.hold.props(f"icon={'play_arrow' if paused else 'pause'}")
 
-    def _board_control(self, text: str, handler: Callable[[], None]) -> ui.button:
-        """Build a button that needs a board, disabled when there is none."""
+    def _board_control(
+        self,
+        text: str,
+        handler: Callable[[], None],
+        *,
+        flow_tip: str | None = None,
+    ) -> ui.button:
+        """Build a button that needs a board, disabled when there is none.
+
+        With `flow_tip`, the button is one the guided flow disables while it
+        runs, and the tip, which names the flow, is shown only then.
+        """
         button = ui.button(text, on_click=handler)
         if not self._board():
             button.disable()
             with button:
                 ui.tooltip(NO_BOARD)
+        elif flow_tip is not None:
+            with button:
+                self._flow_tips[button.id] = ui.tooltip(flow_tip).props(
+                    "no-parent-event",
+                )
         return button
 
     def _board(self) -> bool:

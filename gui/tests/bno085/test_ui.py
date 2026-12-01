@@ -800,6 +800,16 @@ def inside(element: ui.element, container: ui.element) -> bool:
     return False
 
 
+def shown_in_tree(element: ui.element) -> bool:
+    """Return whether `element` and every element above it is visible."""
+    current: ui.element | None = element
+    while current is not None:
+        if not current.visible:
+            return False
+        current = current.parent_slot.parent if current.parent_slot else None
+    return True
+
+
 def tab_panel_of(user: User, element: ui.element) -> str | None:
     """Return the name of the tab panel that holds `element`, if any."""
     for panel_element in user.find(kind=ui.tab_panel).elements:
@@ -2009,15 +2019,17 @@ async def test_each_plotted_sensor_keeps_its_colour(user: User) -> None:
         row = only(user, ui.row, f"stream-{sensor:02x}")
         assert any(child.style.get("background") == colour for child in row)
     dots = [
-        element for element in every(user, ui.element) if "deck-dot" in element.classes
+        element
+        for element in every(user, ui.element)
+        if "deck-dot" in element.classes and shown_in_tree(element)
     ]
     for sensor in (0x01, 0x02, 0x03):
-        # The Live accuracy, the stream, the plot, the step and the guided
-        # summary.
+        # The Live accuracy, the stream, the plot and the step. The guided
+        # summary has one too, and is hidden until the flow reaches it.
         holding = [
             dot for dot in dots if dot.style.get("background") == sensor_colour(sensor)
         ]
-        assert len(holding) == 5
+        assert len(holding) == 4
 
 
 async def test_the_stream_lists_each_reporting_sensor_with_its_rate(

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The guided calibration's flow logic, without the page."""
 
+from dataclasses import replace
 from pathlib import Path
 
 from pico_gui_bno085._guide import (
@@ -8,6 +9,7 @@ from pico_gui_bno085._guide import (
     GYROSCOPE,
     HOLD_US,
     MAGNETOMETER,
+    MAX_GAP_US,
     REPORT_INTERVAL_US,
     Guide,
     Result,
@@ -65,6 +67,21 @@ def prepared(accel: bool = True, gyro: bool = False, mag: bool = True) -> Guide:
 def stage_of(guide: Guide) -> Stage:
     """Return the guide's stage, read afresh after each call that moves it."""
     return guide.stage
+
+
+def silent_of(guide: Guide) -> bool:
+    """Return whether the guide reads its sensor as silent, read afresh."""
+    return guide.silent
+
+
+def locked_of(guide: Guide) -> bool:
+    """Return whether the guide locks the bench, read afresh."""
+    return guide.locked
+
+
+def preparing_of(guide: Guide) -> bool:
+    """Return whether the guide is preparing the hub, read afresh."""
+    return guide.preparing
 
 
 def save_of(guide: Guide) -> Save:
@@ -404,7 +421,7 @@ def test_the_save_is_offered_only_at_the_summary_and_sent_only_on_request() -> N
     guide = prepared()
     assert not guide.can_save()
     guide.confirm_save("")
-    assert guide.poll(idle()) is None
+    assert guide.poll(idle(), ACCEL_MAG) is None
     guide.skip()
     guide.skip()
     assert guide.can_save()
@@ -412,15 +429,17 @@ def test_the_save_is_offered_only_at_the_summary_and_sent_only_on_request() -> N
     guide.confirm_save("")
     assert save_of(guide) is Save.SENDING
     assert guide.poll(idle()) == savedcd()
-    assert guide.save_text("") == "saving: waiting for the bench to answer savedcd"
-    assert guide.poll(idle()) is None
-    assert save_of(guide) is Save.ACCEPTED
-    assert guide.save_text("") == ("the bench answered # ok; no Save DCD response yet")
-    assert guide.save_text("# dcd status=0") == (
-        "the bench answered # ok; Save DCD response status 0, success"
+    assert guide.save_text("") == (
+        "saving: sent 'savedcd', waiting for the bench to answer"
     )
+    assert guide.poll(idle()) is None
+    assert save_of(guide) is Save.SENT
+    sent_only = "sent 'savedcd'; the Save DCD response has not arrived"
+    assert guide.save_text("") == sent_only
+    assert "# ok" not in sent_only
+    assert guide.save_text("# dcd status=0") == ("Save DCD response status 0, success")
     assert guide.save_text("# dcd status=4") == (
-        "the bench answered # ok; Save DCD response status 4, the save failed"
+        "Save DCD response status 4, the save failed"
     )
 
 
@@ -432,7 +451,7 @@ def test_an_earlier_save_response_is_not_this_ones() -> None:
     guide.poll(idle())
     guide.poll(idle())
     assert guide.save_text("# dcd status=0") == (
-        "the bench answered # ok; no Save DCD response yet"
+        "sent 'savedcd'; the Save DCD response has not arrived"
     )
 
 
@@ -470,3 +489,243 @@ def test_a_recording_that_never_reaches_high_holds_no_step() -> None:
         assert guide.held_us == 0
     assert {sample.accuracy for sample in monitor.history(MAGNETOMETER)} == {0, 2}
     assert guide.current == MAGNETOMETER
+
+
+REFUSED_SAVE = "'savedcd' was refused: # err busy"
+
+
+def summary_guide() -> Guide:
+    """Return a guide at the summary with every step skipped."""
+    guide = prepared()
+    guide.skip()
+    guide.skip()
+    return guide
+
+
+def test_a_retried_save_refused_for_the_same_reason_reads_as_a_refusal() -> None:
+    guide = summary_guide()
+    for _ in range(2):
+        guide.confirm_save("")
+        assert guide.poll(idle(detail=REFUSED_SAVE)) == savedcd()
+        assert guide.poll(idle(detail=REFUSED_SAVE)) is None
+        assert save_of(guide) is Save.FAILED
+        assert guide.save_text("") == f"the save failed: {REFUSED_SAVE}"
+        assert guide.can_save()
+
+
+def test_a_retried_save_through_the_controller_reads_as_a_refusal_twice() -> None:
+    bench = Bench()
+    guide = Guide()
+    guide.start(True, False, True)
+    bench.enable_all(guide)
+    bench.drive(guide, 5.0)
+    bench.say("# ok", 5.1)
+    bench.say("# cal status=0 accel=1 gyro=0 mag=1 planar=0 table=0", 5.2)
+    bench.drive(guide, 5.3)
+    guide.skip()
+    guide.skip()
+    for attempt in range(2):
+        guide.confirm_save(bench.monitor.snapshot().response_line)
+        bench.drive(guide, 6.0 + attempt)
+        assert bench.sent[-1] == "savedcd"
+        bench.say("# err busy", 6.1 + attempt)
+        bench.drive(guide, 6.2 + attempt)
+        assert save_of(guide) is Save.FAILED
+        assert guide.save_text("") == f"the save failed: {REFUSED_SAVE}"
+
+
+def test_a_save_response_after_a_refusal_shows_the_response() -> None:
+    guide = summary_guide()
+    guide.confirm_save("")
+    guide.poll(idle(detail=REFUSED_SAVE))
+    guide.poll(idle(detail=REFUSED_SAVE))
+    guide.confirm_save("")
+    guide.poll(idle(detail=REFUSED_SAVE))
+    guide.poll(idle(in_flight="savedcd", detail=REFUSED_SAVE))
+    assert guide.save_text("# dcd status=0") == "Save DCD response status 0, success"
+
+
+def test_a_calibration_response_with_a_failed_status_fails_the_step() -> None:
+    guide = Guide()
+    guide.start(True, False, True)
+    for _ in range(4):
+        guide.poll(idle())
+    assert guide.poll(idle(), CalibrationStatus(1, 1, 0, 1, 0, 0)) is None
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == (
+        "the hub's calibration response does not match 'cal 1 0 1': "
+        "status=1 accel=1 gyro=0 mag=1"
+    )
+
+
+def test_a_refused_path_stops_with_its_detail_or_a_default() -> None:
+    for detail, reason in (
+        ("the bus did not answer", "the bus did not answer"),
+        ("", "the command path was refused"),
+    ):
+        guide = Guide()
+        guide.start(True, False, True)
+        guide.poll(idle())
+        guide.poll(idle(phase=Phase.REFUSED, detail=detail))
+        assert stage_of(guide) is Stage.STOPPED
+        assert guide.reason == reason
+
+
+def test_a_gap_longer_than_the_limit_ends_the_hold() -> None:
+    guide = prepared()
+    history = samples(1, 3, 0, 0)
+    guide.observe(history)
+    history.extend([sample(1, 10_000, 3), sample(1, 10_010_000, 3)])
+    guide.observe(history)
+    assert guide.current == ACCELEROMETER
+    assert guide.held_us == 0
+
+
+def test_a_gap_at_the_limit_does_not_end_the_hold() -> None:
+    guide = prepared()
+    history = [sample(1, 0, 3)]
+    guide.observe(history)
+    history.extend(
+        sample(1, step * MAX_GAP_US, 3) for step in range(1, HOLD_US // MAX_GAP_US)
+    )
+    guide.observe(history)
+    assert guide.held_us == HOLD_US - 2 * MAX_GAP_US
+    history.extend([sample(1, HOLD_US, 3), sample(1, HOLD_US + MAX_GAP_US, 3)])
+    guide.observe(history)
+    assert guide.current == MAGNETOMETER
+
+
+def test_a_gap_one_microsecond_over_the_limit_ends_the_hold() -> None:
+    guide = prepared()
+    history = [sample(1, 0, 3)]
+    guide.observe(history)
+    history.append(sample(1, MAX_GAP_US, 3))
+    guide.observe(history)
+    assert guide.held_us == 0
+    history.append(sample(1, 2 * MAX_GAP_US + 1, 3))
+    guide.observe(history)
+    assert guide.held_us == 0
+
+
+def test_a_history_that_lost_the_last_sample_ends_the_hold() -> None:
+    guide = prepared()
+    history = samples(1, 3, 0, 0)
+    watch(guide, history, samples(1, 3, 10_000, 1_500_000))
+    assert guide.held_us == 1_490_000
+    gone = samples(1, 3, 1_600_000, 1_700_000)
+    guide.observe(gone)
+    assert guide.held_us == 0
+    gone.extend(samples(1, 3, 1_710_000, 2_600_000))
+    guide.observe(gone)
+    assert guide.current == ACCELEROMETER
+
+
+def test_a_backward_step_ends_the_hold() -> None:
+    guide = prepared()
+    history = samples(1, 3, 1_000_000, 1_000_000)
+    watch(guide, history, samples(1, 3, 1_010_000, 2_000_000))
+    assert guide.held_us == 990_000
+    history.append(sample(1, 1_990_000, 3))
+    guide.observe(history)
+    assert guide.held_us == 0
+    history.append(sample(1, 2_000_000, 3))
+    guide.observe(history)
+    assert guide.held_us == 10_000
+
+
+def test_a_sensor_that_is_not_reporting_shows_no_hold() -> None:
+    guide = prepared()
+    history = samples(1, 3, 0, 0)
+    watch(guide, history, samples(1, 3, 10_000, 1_000_000))
+    assert guide.held_us == 990_000
+    assert not silent_of(guide)
+    guide.observe(history, reporting=False)
+    assert silent_of(guide)
+    assert guide.held_us == 0
+    guide.observe(history, reporting=True)
+    assert not silent_of(guide)
+    assert guide.held_us == 0
+
+
+def test_a_step_stops_when_its_sensor_is_switched_off() -> None:
+    guide = prepared()
+    assert guide.poll(idle(enabled=frozenset({2, 3})), ACCEL_MAG) is None
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == "the accelerometer was switched off"
+    assert not locked_of(guide)
+
+
+def test_a_step_stops_when_the_hub_was_reset() -> None:
+    guide = prepared()
+    assert guide.poll(idle(), None) is None
+    assert stage_of(guide) is Stage.STOPPED
+    assert "the hub was reset" in guide.reason
+    assert "§3.1.1" in guide.reason
+
+
+def test_a_step_stops_when_the_hub_reports_other_routines() -> None:
+    guide = prepared()
+    guide.poll(idle(), routines(False, False, True))
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == (
+        "the hub's calibration response no longer reports the routines "
+        "chosen: status=0 accel=0 gyro=0 mag=1"
+    )
+
+
+def test_a_step_stops_when_the_command_path_is_no_longer_live() -> None:
+    guide = prepared()
+    guide.poll(idle(phase=Phase.CONNECTING), ACCEL_MAG)
+    assert stage_of(guide) is Stage.STOPPED
+    assert guide.reason == "the command path is no longer live"
+
+
+def test_a_later_step_watches_its_own_sensor() -> None:
+    guide = prepared()
+    guide.skip()
+    assert guide.current == MAGNETOMETER
+    assert guide.poll(idle(enabled=frozenset({3})), ACCEL_MAG) is None
+    assert stage_of(guide) is Stage.STEP
+    guide.poll(idle(enabled=frozenset({1})), ACCEL_MAG)
+    assert guide.reason == "the magnetometer was switched off"
+
+
+def test_the_flow_locks_the_bench_while_it_runs_and_the_save_sends() -> None:
+    guide = Guide()
+    assert not locked_of(guide)
+    guide.start(True, False, True)
+    assert locked_of(guide)
+    assert preparing_of(guide)
+    while guide.poll(idle(), ACCEL_MAG) is not None:
+        pass
+    assert locked_of(guide)
+    assert not preparing_of(guide)
+    guide.skip()
+    guide.skip()
+    assert not locked_of(guide)
+    guide.confirm_save("")
+    assert locked_of(guide)
+    guide.poll(idle(), ACCEL_MAG)
+    guide.poll(idle(), ACCEL_MAG)
+    assert not locked_of(guide)
+    guide.cancel()
+    assert not locked_of(guide)
+
+
+def test_the_wait_for_ready_is_told_from_a_send() -> None:
+    guide = Guide()
+    guide.start(True, False, True)
+    for _ in range(3):
+        guide.poll(idle())
+    assert guide.poll(idle()) == cal(True, False, True)
+    waiting = replace(
+        idle(
+            queued=1,
+            detail="waiting for the hub to be ready for 'cal 1 0 1'",
+        ),
+        ready=False,
+    )
+    assert guide.poll(waiting) is None
+    assert guide.awaiting_ready
+    assert guide.poll(idle(queued=1, detail=waiting.detail)) is None
+    assert not guide.awaiting_ready

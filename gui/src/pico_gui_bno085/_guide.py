@@ -14,6 +14,13 @@ chosen sensor, in the order of the procedure of 1000-3927 §3.2, then waits
 for the hub to report high accuracy for that sensor continuously for two
 seconds. At the end a summary offers to save the calibration data to the
 hub's flash, which the flow sends only once the user has confirmed it.
+
+While a step is current the flow also watches the controller. It stops
+with its reason when the step's sensor leaves the enabled set, when the
+command path is no longer live, and when the hub's calibration response
+is gone or reports other routines than the ones chosen, which is what a
+hub reset leaves (1000-3927 §3.1.1: the calibration settings do not
+persist across a reset).
 """
 
 from collections.abc import Sequence
@@ -30,6 +37,7 @@ from pico_gui_bno085.protocol import (
     parse_line,
 )
 
+_NAMES = {0x01: "accelerometer", 0x02: "gyroscope", 0x03: "magnetometer"}
 ACCELEROMETER = 0x01
 GYROSCOPE = 0x02
 MAGNETOMETER = 0x03
@@ -40,6 +48,11 @@ HIGH = 3
 # How long the hub must report high, on the sensor's event times, before
 # the flow moves on.
 HOLD_US = 2_000_000
+# The longest gap between two consecutive samples of the step's sensor that
+# a hold bridges: ten report intervals. A chosen value, not one the
+# specification gives; a longer gap ends the hold, so the two seconds are
+# of a stream that kept reporting.
+MAX_GAP_US = 100_000
 # 100 Hz: the magnetometer's maximum rate in the LP-8 table, and below the
 # accelerometer's 500 Hz and the gyroscope's 400 Hz. Each report then
 # carries a fresh accuracy every 10 ms, two hundred within one hold.
@@ -68,7 +81,7 @@ class Save(Enum):
 
     NONE = "none"
     SENDING = "sending"
-    ACCEPTED = "accepted"
+    SENT = "sent"
     FAILED = "failed"
 
 
@@ -119,15 +132,18 @@ def _outcome(
     before the page reads it, so a `cfg` succeeds only when the controller
     holds its sensor enabled at its interval, and a `cal` only when the
     hub's calibration response (LP-7) reports status 0 and the routines
-    asked for. `savedcd` has the detail alone: a refusal worded exactly
-    like an older one, or replaced before the page reads it, reads as
-    success.
+    asked for. `savedcd` is the exception to the newness rule, because the
+    controller cannot tell an identical refusal on a retry from an older
+    one: a refusal of it in the detail counts, and only the hub's `# dcd`
+    line, which LP-7 prints for an accepted command alone, shows that it
+    was accepted. A refusal replaced before the page reads it reads as
+    sent.
     """
     command = pending.command
     detail = state.detail
-    if detail != pending.detail_before and detail.startswith(
-        _failure_forms(command.line),
-    ):
+    if (
+        detail != pending.detail_before or command.line == savedcd().line
+    ) and detail.startswith(_failure_forms(command.line)):
         return detail
     if command.sensor is not None and (
         command.sensor not in state.enabled
@@ -163,6 +179,35 @@ def _calibration_outcome(
     )
 
 
+def _step_fault(
+    sensor: int,
+    state: ControllerState,
+    calibration: CalibrationStatus | None,
+    routines: tuple[bool, bool, bool],
+) -> str:
+    """Return why the current step cannot go on, or empty if it can."""
+    name = _NAMES[sensor]
+    if state.phase is Phase.REFUSED:
+        return state.detail or "the command path was refused"
+    if state.phase is not Phase.LIVE:
+        return "the command path is no longer live"
+    if sensor not in state.enabled:
+        return f"the {name} was switched off"
+    if calibration is None:
+        return (
+            "the hub was reset, and its calibration settings do not persist "
+            "across a reset (1000-3927 §3.1.1)"
+        )
+    if (calibration.accel, calibration.gyro, calibration.mag) != tuple(
+        int(on) for on in routines
+    ):
+        return (
+            "the hub's calibration response no longer reports the routines "
+            f"chosen: {_calibration_words(calibration)}"
+        )
+    return ""
+
+
 def _after(history: Sequence[Telemetry], last: Telemetry) -> Sequence[Telemetry] | None:
     """Return the samples of `history` after `last`, or none if it is gone."""
     for index in range(len(history) - 1, -1, -1):
@@ -185,6 +230,8 @@ class Guide:
         self.save_reason = ""
         self.prepared = 0
         self.awaiting_response = False
+        self.awaiting_ready = False
+        self.silent = False
         self._queue: list[DeviceCommand] = []
         self._pending: _Pending | None = None
         self._last: Telemetry | None = None
@@ -225,6 +272,23 @@ class Guide:
         """Whether the flow has started and not ended."""
         return self.stage in {Stage.PREPARING, Stage.STEP, Stage.SUMMARY}
 
+    @property
+    def locked(self) -> bool:
+        """Whether the flow needs the bench's command path to itself.
+
+        It does while it prepares the hub, during a step and while the save
+        is being sent, so a command from elsewhere on the page could change
+        what the flow reads.
+        """
+        return self.stage in {Stage.PREPARING, Stage.STEP} or (
+            self.stage is Stage.SUMMARY and self.save is Save.SENDING
+        )
+
+    @property
+    def preparing(self) -> bool:
+        """Whether the flow is preparing the hub."""
+        return self.stage is Stage.PREPARING
+
     def start(self, accel: bool, gyro: bool, mag: bool) -> None:
         """Begin: one step per routine switched on, in the order of §3.2.
 
@@ -257,31 +321,67 @@ class Guide:
         calibration response give its outcome. A refused command path
         fails it at once.
         """
+        if self.stage is Stage.STEP and self._stopped_by_fault(state, calibration):
+            return None
         pending = self._pending
-        if pending is not None:
-            if state.phase is Phase.REFUSED:
-                self._pending = None
-                self._failed(
-                    pending.command,
-                    state.detail or "the command path was refused",
-                )
-                return None
-            if state.in_flight == pending.command.line or state.queued:
-                return None
-            reason = _outcome(pending, state, calibration, self._routines)
-            self.awaiting_response = reason is None
-            if reason is None:
-                return None
-            self._pending = None
-            if reason:
-                self._failed(pending.command, reason)
-                return None
-            self._succeeded(pending.command)
+        self.awaiting_ready = (
+            pending is not None
+            and not state.ready
+            and not state.in_flight
+            and state.detail
+            == f"waiting for the hub to be ready for '{pending.command.line}'"
+        )
+        if pending is not None and self._waits_for(pending, state, calibration):
+            return None
         if not self._queue:
             return None
         command = self._queue.pop(0)
         self._pending = _Pending(command, state.detail, calibration)
         return command
+
+    def _waits_for(
+        self,
+        pending: _Pending,
+        state: ControllerState,
+        calibration: CalibrationStatus | None,
+    ) -> bool:
+        """Settle the command in progress; say whether poll has nothing to send.
+
+        That is so while the command is still in progress and when it has
+        failed. A command that succeeded leaves the next one to send.
+        """
+        if state.phase is Phase.REFUSED:
+            self._pending = None
+            refusal = state.detail or "the command path was refused"
+            self._failed(pending.command, refusal)
+            return True
+        if state.in_flight == pending.command.line or state.queued:
+            return True
+        reason = _outcome(pending, state, calibration, self._routines)
+        self.awaiting_response = reason is None
+        if reason is None:
+            return True
+        self._pending = None
+        if reason:
+            self._failed(pending.command, reason)
+            return True
+        self._succeeded(pending.command)
+        return False
+
+    def _stopped_by_fault(
+        self,
+        state: ControllerState,
+        calibration: CalibrationStatus | None,
+    ) -> bool:
+        """Stop the flow if the current step cannot go on; say whether it did."""
+        fault = _step_fault(self.steps[self.index], state, calibration, self._routines)
+        if not fault:
+            return False
+        self.stage = Stage.STOPPED
+        self.reason = fault
+        self._queue = []
+        self.silent = False
+        return True
 
     def refused(self, reason: str) -> None:
         """Fail the command just returned by `poll`, which was not sent."""
@@ -291,17 +391,28 @@ class Guide:
         self._pending = None
         self._failed(pending.command, reason)
 
-    def observe(self, history: Sequence[Telemetry]) -> None:
+    def observe(self, history: Sequence[Telemetry], reporting: bool = True) -> None:
         """Take the current step's sensor's retained samples, oldest first.
+
+        `reporting` is false when the page sees the sensor's stream silent;
+        the hold then ends and `silent` is set, so the page shows that the
+        sensor is not reporting instead of a hold it no longer has.
 
         Only samples after the last one seen count, and on entering a step
         the newest retained sample is only marked, so the hold measures
         reports that arrived while the step was current. The hold runs from
-        the first high sample's event time; a sample below high, or one
-        whose event time steps back, which is a clock restart, ends it. The
-        step passes on the first high sample at least the hold time later.
+        the first high sample's event time; a sample below high, one whose
+        event time steps back, which is a clock restart, or one more than
+        `MAX_GAP_US` after the one before ends it. The step passes on the
+        first high sample at least the hold time later.
         """
-        if self.stage is not Stage.STEP or not history:
+        if self.stage is not Stage.STEP:
+            return
+        self.silent = not reporting
+        if self.silent:
+            self._end_hold()
+            return
+        if not history:
             return
         if self._last is None:
             self._last = history[-1]
@@ -315,18 +426,25 @@ class Guide:
             self._last = history[-1]
             return
         for sample in new:
-            if sample.time_us < self._last.time_us:
-                self._end_hold()
-            self._last = sample
-            if sample.kind is Kind.G or sample.accuracy != HIGH:
-                self._end_hold()
-                continue
-            if self._hold_from is None:
-                self._hold_from = sample.time_us
-            self._held_us = sample.time_us - self._hold_from
-            if self._held_us >= self._hold_us:
-                self._advance(Result.HELD)
+            if self._take(sample):
                 return
+
+    def _take(self, sample: Telemetry) -> bool:
+        """Count one new sample into the hold; say whether the step passed."""
+        last = self._last
+        self._last = sample
+        if last is not None and not 0 <= sample.time_us - last.time_us <= MAX_GAP_US:
+            self._end_hold()
+        if sample.kind is Kind.G or sample.accuracy != HIGH:
+            self._end_hold()
+            return False
+        if self._hold_from is None:
+            self._hold_from = sample.time_us
+        self._held_us = sample.time_us - self._hold_from
+        if self._held_us < self._hold_us:
+            return False
+        self._advance(Result.HELD)
+        return True
 
     def back(self) -> None:
         """Return to the previous step, from a step or from the summary.
@@ -363,6 +481,7 @@ class Guide:
         self.save_reason = ""
         self.prepared = 0
         self.awaiting_response = False
+        self.awaiting_ready = False
         self._queue = []
         self._pending = None
         self._enter_step()
@@ -388,25 +507,28 @@ class Guide:
         """Return the outcome of the save as the page shows it.
 
         The bench answers `savedcd` with `# ok` or `# err <name>` (LP-3),
-        and the hub's Save DCD response then prints as `# dcd status=<r0>`,
-        0 for success (LP-7, 1000-3625 §6.4.5.2).
+        but only the hub's Save DCD response, which prints as
+        `# dcd status=<r0>` with 0 for success (LP-7, 1000-3625 §6.4.5.2),
+        shows that the command was accepted, so the text claims no more
+        than the send until that line arrives. The line is new when it
+        differs from the last response line before the save; the model
+        keeps one response line, so a second identical `# dcd` line, or
+        one replaced by a later `# cal` or `# resp` line, is not seen.
         """
-        if self.save is Save.SENDING:
-            return "saving: waiting for the bench to answer savedcd"
-        if self.save is Save.FAILED:
-            return f"the save failed: {self.save_reason}"
-        if self.save is not Save.ACCEPTED:
+        if self.save is Save.NONE:
             return ""
-        text = "the bench answered # ok"
-        if response_line == self._response_before or not response_line.startswith(
+        if response_line != self._response_before and response_line.startswith(
             "# dcd",
         ):
-            return text + "; no Save DCD response yet"
-        response = parse_line(response_line)
-        if not isinstance(response, SaveDcdStatus):
-            return text + "; no Save DCD response yet"
-        verdict = "success" if response.status == 0 else "the save failed"
-        return text + f"; Save DCD response status {response.status}, {verdict}"
+            response = parse_line(response_line)
+            if isinstance(response, SaveDcdStatus):
+                verdict = "success" if response.status == 0 else "the save failed"
+                return f"Save DCD response status {response.status}, {verdict}"
+        if self.save is Save.SENDING:
+            return "saving: sent 'savedcd', waiting for the bench to answer"
+        if self.save is Save.FAILED:
+            return f"the save failed: {self.save_reason}"
+        return "sent 'savedcd'; the Save DCD response has not arrived"
 
     def _failed(self, command: DeviceCommand, reason: str) -> None:
         if command.line == savedcd().line:
@@ -419,7 +541,7 @@ class Guide:
 
     def _succeeded(self, command: DeviceCommand) -> None:
         if command.line == savedcd().line:
-            self.save = Save.ACCEPTED
+            self.save = Save.SENT
             return
         self.prepared += 1
         if self.stage is Stage.PREPARING and not self._queue:
@@ -436,6 +558,7 @@ class Guide:
 
     def _enter_step(self) -> None:
         self._last = None
+        self.silent = False
         self._end_hold()
 
     def _end_hold(self) -> None:

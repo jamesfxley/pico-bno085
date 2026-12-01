@@ -8,8 +8,9 @@ from dataclasses import dataclass
 
 from nicegui import ui
 
+from pico_gui._deck import kicker, lamp, paint_lamp, panel
 from pico_gui.commands import CommandError
-from pico_gui.session import Status
+from pico_gui.session import State, Status
 from pico_gui.shell import (
     REFRESH_INTERVAL_SECONDS,
     ConnectionBar,
@@ -18,13 +19,22 @@ from pico_gui.shell import (
 from pico_gui.theme import apply_theme
 from pico_gui.transport import TransportError
 from pico_gui_bno085._look import (
+    AXIS_ALPHAS,
     MUTED_TONE,
     NO_READING,
+    UNLIT_SEGMENT,
     Tone,
     accuracy_tone,
+    command_lamp,
     degrees_text,
-    empty_hint,
     euler_readouts,
+    meter_segments,
+    plot_hint,
+    recording_lamp,
+    sensor_colour,
+    stream_lamp,
+    table_hint,
+    vector_readouts,
 )
 from pico_gui_bno085.charts import (
     MOTION_PLOTS,
@@ -82,6 +92,12 @@ _DEFAULT_INTERVAL_US = 10_000
 # A chart redraws at most this often: its option set is the largest message
 # the page sends, and ten drawings a second read as continuous motion.
 CHART_INTERVAL_SECONDS = 0.1
+# The plots' hairlines and labels, in the theme's colours.
+_CHART_LINE = "#1a2430"
+_CHART_GRID = "#111a23"
+_CHART_DIM = "#6b7c8f"
+_CHART_INK = "#d7e0ea"
+_CHART_TOOLTIP = "#0b1016"
 
 # The page warns that no sensor data has arrived once this long has passed
 # on the host's clock with the command path live and a sensor enabled. Two
@@ -128,10 +144,29 @@ _BOARD_AXES = (
     ((0.0, 1.3, 0.0), "Y", "#2ecc71"),
     ((0.0, 0.0, 1.0), "Z", "#3498db"),
 )
-_BOARD_COLOUR = "#5b6770"
+_BOARD_COLOUR = "#2b3d4d"
+# The board's top face is outlined so its turn reads against the dark page.
+_BOARD_EDGE_COLOUR = "#5ee7ff"
+_BOARD_TOP = (
+    (-1.5, -1.0, 0.15),
+    (1.5, -1.0, 0.15),
+    (1.5, 1.0, 0.15),
+    (-1.5, 1.0, 0.15),
+)
+_BOARD_EDGES = tuple(
+    (corner, _BOARD_TOP[(index + 1) % len(_BOARD_TOP)])
+    for index, corner in enumerate(_BOARD_TOP)
+)
+# The floor grid under the board, in scene units: lines every 0.6 out to
+# five steps either side, in a plane below the board drawn flat.
+_FLOOR_LINES = 5
+_FLOOR_STEP = 0.6
+_FLOOR_Z = -0.9
+_FLOOR_COLOUR = "#14202b"
+_SCENE_BACKGROUND = "#040608"
 
 # The calibration procedure of 1000-3927 §3.2 (Figure 3-2), one line per
-# sensor, and the sensors whose accuracy the tab reports (§3.1.5).
+# sensor, and the sensors whose accuracy the page reports (§3.1.5).
 _CALIBRATION_PROCEDURE = (
     (
         "Accelerometer: hold the board still in four to six different "
@@ -161,16 +196,17 @@ _CALIBRATED_SENSORS = (
     (0x02, "gyroscope"),
     (0x03, "magnetometer"),
 )
-_SCENE_WIDTH_PX = 340
-# The instrument the header names before the source.
+_SCENE_WIDTH_PX = 520
+_SCENE_HEIGHT_PX = 360
+# The instrument the header names above the source.
 _INSTRUMENT = "BNO085"
+# The view the page opens on. The lamps under the header carry the
+# replay's progress and the recording state on every view, so the page
+# opens on the data.
+_FIRST_VIEW = "live"
 _RECORDING_LIVE = "recording"
 _RECORDING_IDLE = "idle"
 _RECORDING_TONE = Tone("negative", "grey-1")
-# A card pads its content on both sides by NiceGUI's default padding.
-_ORIENTATION_CARD_STYLE = (
-    f"min-width: calc({_SCENE_WIDTH_PX}px + 2 * var(--nicegui-default-padding))"
-)
 
 __all__ = (
     "ACCURACY_NAMES",
@@ -350,10 +386,16 @@ def motion_window_text(sensor: int) -> str:
 
 
 def motion_options(sensor: int, motion: Motion | None) -> dict[str, object]:
-    """Return the ECharts options of one sensor's motion plot."""
+    """Return the ECharts options of one sensor's motion plot.
+
+    The three traces are the sensor's colour at falling opacity for x, y
+    and z; the values beside the plot name them, and the note beside it
+    gives the unit and the event-time axis.
+    """
     newest = 0.0 if motion is None else motion.newest_s
+    colour = sensor_colour(sensor)
     series: list[dict[str, object]] = []
-    for index, axis in enumerate("xyz"):
+    for index, (axis, alpha) in enumerate(zip("xyz", AXIS_ALPHAS, strict=True)):
         points: list[list[float]] = []
         if motion is not None:
             points = [[time_s, value] for time_s, value in motion.points[index]]
@@ -363,20 +405,40 @@ def motion_options(sensor: int, motion: Motion | None) -> dict[str, object]:
                 "type": "line",
                 "showSymbol": False,
                 "data": points,
+                "lineStyle": {"width": 1.4, "color": f"{colour}{alpha}"},
+                "itemStyle": {"color": f"{colour}{alpha}"},
             },
         )
     return {
         "animation": False,
-        "legend": {"top": 0},
-        "grid": {"left": 56, "right": 12, "top": 28, "bottom": 28},
-        "tooltip": {"trigger": "axis"},
+        "grid": {"left": 44, "right": 12, "top": 8, "bottom": 22},
+        "tooltip": {
+            "trigger": "axis",
+            "backgroundColor": _CHART_TOOLTIP,
+            "borderColor": _CHART_LINE,
+            "textStyle": {"color": _CHART_INK},
+        },
         "xAxis": {
             "type": "value",
-            "name": "event time (s)",
             "min": newest - WINDOW_SECONDS,
             "max": newest,
+            "axisLine": {"lineStyle": {"color": _CHART_LINE}},
+            "splitLine": {"lineStyle": {"color": _CHART_GRID}},
+            "axisLabel": {
+                "color": _CHART_DIM,
+                "fontSize": 9,
+                "formatter": "{value} s",
+                "showMinLabel": False,
+                "showMaxLabel": False,
+            },
         },
-        "yAxis": {"type": "value", "name": MOTION_PLOTS[sensor].unit},
+        "yAxis": {
+            "type": "value",
+            "splitNumber": 2,
+            "axisLine": {"show": False},
+            "splitLine": {"lineStyle": {"color": _CHART_GRID}},
+            "axisLabel": {"color": _CHART_DIM, "fontSize": 9},
+        },
         "series": series,
     }
 
@@ -636,7 +698,13 @@ HEALTH_COLUMNS = [
 
 
 class Page:
-    """The built page; `refresh` reads the sources and updates every widget."""
+    """The built page; `refresh` reads the sources and updates every widget.
+
+    Under the header sit the view switcher and the lamps, the command path,
+    the silence alert and the high-accuracy banner; they stay in place on
+    every view. One view shows at a time: Live, Calibrate, Sensors, Health
+    and, with a replay or a recording, Session.
+    """
 
     def __init__(
         self,
@@ -652,386 +720,546 @@ class Page:
         self._samples_seen: tuple[tuple[int, int, int], ...] = ()
         self._data_at: float | None = None
         apply_theme()
-        self.bar = ConnectionBar(f"{_INSTRUMENT} · {sources.label}")
-        with ui.row().classes("w-full items-start"):
-            with ui.column().classes("col-12 col-md"):
-                with ui.row().classes("w-full items-center no-wrap"):
-                    ui.icon("terminal", color="grey-6")
-                    self.controller = ui.label().classes("text-body2 text-grey-4")
-                    if sources.commands is not None:
-                        self.retry = (
-                            ui.button(
-                                "Retry connect",
-                                icon="refresh",
-                                on_click=self._retry_clicked,
-                            )
-                            .props("outline dense color=warning")
-                            .mark("retry")
-                        )
-                        self.retry.disable()
-                with self._banner(
-                    "negative",
-                    "warning",
-                    "stall-alert",
-                ) as self._stall_alert:
-                    self.stall = ui.label().classes(
-                        "text-subtitle1 text-weight-medium",
-                    )
-                self.note = StatusLine()
-                with ui.row().classes("w-full items-stretch"):
-                    self._build_orientation()
-                    self._build_euler()
-                self._build_motion()
-                self.line = StatusLine()
-            self._build_tabs()
+        self.bar = ConnectionBar(sources.label, title=_INSTRUMENT)
+        with ui.column().classes("w-full gap-3"):
+            self._build_strip()
+            self._build_command_path()
+            with self._banner("stall-alert") as self._stall_alert:
+                self._stall_alert.classes("deck-alert text-white")
+                ui.icon("warning", size="sm")
+                self.stall = ui.label().classes(
+                    "text-subtitle1 text-weight-medium",
+                )
+            self._build_high_banner()
+            with (
+                ui.tab_panels(self._tabs, value=_FIRST_VIEW)
+                .classes("w-full deck-views")
+                .mark("views") as self._views
+            ):
+                for name, _, _, build in self._views_built():
+                    with ui.tab_panel(name).classes("q-pa-none"):
+                        build()
         if sources.commands is None:
             self.controller.set_text(NO_BOARD)
         ui.timer(REFRESH_INTERVAL_SECONDS, self.refresh)
 
-    @staticmethod
-    def _banner(colour: str, icon: str, marker: str) -> ui.row:
-        """Return a hidden banner row in `colour` that leads with `icon`.
+    def _views_built(self) -> list[tuple[str, str, str, Callable[[], None]]]:
+        """Return each view's name, label, icon and builder, in order.
 
-        The caller fills it and shows it while its text is not empty.
+        Session appears only with a replay or a recording to drive.
+        """
+        views: list[tuple[str, str, str, Callable[[], None]]] = [
+            ("live", "Live", "speed", self._build_live),
+            ("calibrate", "Calibrate", "explore", self._build_calibrate),
+            ("sensors", "Sensors", "sensors", self._build_sensors),
+            ("health", "Health", "monitor_heart", self._build_health),
+        ]
+        if self._sources.replay is not None or self._sources.recording is not None:
+            views.append(("session", "Session", "album", self._build_session))
+        return views
+
+    @staticmethod
+    def _banner(marker: str) -> ui.row:
+        """Return a hidden banner row; the caller fills and colours it.
+
+        The page shows it while its text is not empty.
         """
         banner = (
-            ui.row()
-            .classes(
-                f"w-full items-center no-wrap rounded-borders q-px-md q-py-sm "
-                f"bg-{colour} text-white",
-            )
-            .mark(marker)
+            ui.row().classes("w-full items-center no-wrap q-px-md q-py-sm").mark(marker)
         )
-        with banner:
-            ui.icon(icon, size="sm")
         banner.set_visibility(False)
         return banner
 
     @staticmethod
-    def _card() -> ui.card:
-        """Return a card in the page's one card style."""
-        return ui.card().props("flat bordered")
-
-    @staticmethod
-    def _header(title: str, icon: str) -> ui.row:
-        """Build a card's header row: its icon and title, then a free end.
-
-        Entering the returned row adds to the end, after a spacer, for
-        instance an information icon.
-        """
-        with ui.row().classes("w-full items-center no-wrap") as header:
-            ui.icon(icon, size="sm", color="primary")
-            ui.label(title).classes("text-subtitle1 text-weight-medium")
-            ui.space()
-        return header
-
-    @staticmethod
-    def _info(marker: str) -> ui.tooltip:
+    def _info(marker: str, icon: str = "info_outline") -> ui.tooltip:
         """Build an information icon and return its empty tooltip to fill."""
-        with ui.icon("info", size="xs", color="grey-5").classes("cursor-pointer"):
+        with ui.icon(icon, size="18px", color="grey-6").classes("cursor-pointer"):
             return (
                 ui.tooltip()
                 .classes("text-body2")
-                .style("max-width: 24rem")
+                .style("max-width: 26rem")
                 .mark(marker)
             )
 
     @staticmethod
-    def _section(title: str) -> None:
-        """Build the small heading of one group of controls in a tab."""
-        ui.label(title).classes("text-overline text-grey-5 q-mt-sm")
+    def _dot(colour: str) -> None:
+        """Build the small round mark of one sensor's colour."""
+        ui.element("span").classes("deck-dot").style(f"background: {colour}")
 
-    def _build_tabs(self) -> None:
-        """Build the tab panel of controls, one group visible at a time.
+    def _build_strip(self) -> None:
+        """Build the view switcher and the lamps beside it.
 
-        Recording and Replay appear only with their sources. A replay's or a
-        recording's tab opens first so its progress is visible at once;
-        without either, Sensors opens first, because nothing shows data until
-        a sensor reports.
+        The lamps read the stream, the command path, the recording and the
+        replay's progress, so each is visible whatever view is open.
         """
-        groups: list[tuple[str, str, str, Callable[[], None]]] = [
-            ("Sensors", "sensors", "sensors", self._build_sensors),
-            ("Health", "health", "monitor_heart", self._build_health),
-            ("Calibration", "calibration", "tune", self._build_calibration),
-        ]
-        first = "sensors"
-        if self._sources.recording is not None:
-            groups.append(
-                (
-                    "Recording",
-                    "recording",
-                    "fiber_manual_record",
-                    self._build_recording,
-                ),
-            )
-            first = "recording"
-        if self._sources.replay is not None:
-            groups.append(("Replay", "replay", "replay", self._build_replay))
-            first = "replay"
-        with (
-            ui.column().classes("col-12 col-md-4"),
-            self._card().classes("w-full q-pa-none"),
-        ):
+        with ui.row().classes("w-full items-center deck-strip"):
             with (
                 ui.tabs()
-                .classes("w-full")
-                .props("dense align=justify active-color=primary") as tabs
+                .props(
+                    "dense inline-label align=left active-color=primary "
+                    "indicator-color=primary",
+                )
+                .classes("text-grey-5") as self._tabs
             ):
-                for label, name, icon, _ in groups:
+                for name, label, icon, _ in self._views_built():
                     ui.tab(name, label, icon).mark(f"tab-{name}")
-            ui.separator()
-            with ui.tab_panels(tabs, value=first).classes("w-full"):
-                for _, name, _, build in groups:
-                    with ui.tab_panel(name):
-                        build()
+            ui.space()
+            with ui.row().classes("items-center gap-2"):
+                self._stream_lamp = lamp("stream", "graphic_eq", "stream-lamp")
+                text, _ = command_lamp(Phase.CONNECTING if self._board() else None)
+                self._command_lamp = lamp(text, "terminal", "command-lamp")
+                if self._sources.recording is not None:
+                    self._recording_lamp = lamp(
+                        "rec",
+                        "fiber_manual_record",
+                        "recording-lamp",
+                    )
+                if self._sources.replay is not None:
+                    self._build_replay_lamp()
 
-    def _build_sensors(self) -> None:
-        """Build the sensors table and the controls that enable a sensor."""
-        self.sensors = (
-            ui.table(
-                columns=_SENSOR_COLUMNS,
-                rows=[],
-                row_key="sensor",
-            )
-            .classes("w-full")
-            .props(f'flat bordered dense no-data-label="{self._no_sensor_text()}"')
-        )
-        self._section("Enable a sensor")
-        with ui.row().classes("w-full items-end"):
-            self.sensor_choice = (
-                ui.select(
-                    options=sensor_options(),
-                    value=0x01,
-                    label="sensor",
-                )
-                .props("dense outlined")
-                .classes("w-full")
-            )
-            self.interval = (
-                ui.number(
-                    label="report interval (µs)",
-                    value=_DEFAULT_INTERVAL_US,
-                )
-                .props("dense outlined")
-                .classes("col")
-            )
-            self.enable = (
-                self._board_control("Enable", self._enable_clicked)
-                .props("icon=play_arrow")
-                .mark("enable")
-            )
-            self.disable = (
-                self._board_control("Disable", self._disable_clicked)
-                .props("icon=stop outline")
-                .mark("disable")
-            )
+    def _build_replay_lamp(self) -> None:
+        """Build the replay lamp: its word, a thin progress bar and the share.
 
-    def _no_sensor_text(self) -> str:
-        """Return a table's empty state: no sensor yet, and what to do next."""
-        return f"No sensor has reported yet. {empty_hint(self._board())}"
-
-    def _build_health(self) -> None:
-        """Build the stream health table."""
-        self.health = (
-            ui.table(
-                columns=HEALTH_COLUMNS,
-                rows=[],
-                row_key="sensor",
-            )
-            .classes("w-full")
-            .props(f'flat bordered dense no-data-label="{self._no_sensor_text()}"')
-        )
-
-    def _build_orientation(self) -> None:
-        """Build the board view, its source select and its reference notes."""
-        # The scene has a fixed pixel width, so the card keeps room for it and
-        # the row wraps instead of letting the scene overlap the Euler card.
-        with self._card().classes("col").style(_ORIENTATION_CARD_STYLE):
-            self._header("Board orientation", "3d_rotation")
-            self.rotation_choice = (
-                ui.select(
-                    options=rotation_options(),
-                    value=_DEFAULT_ROTATION_SOURCE,
-                    label="rotation source",
-                )
-                .props("dense outlined")
-                .classes("w-full")
-            )
-            with (
-                ui.row()
-                .classes("w-full items-center no-wrap text-grey-4")
-                .mark("orientation-empty") as self._orientation_empty
-            ):
-                ui.icon("info", size="xs")
-                self.orientation_state = ui.label().classes("text-body2")
-            self._build_scene()
-            with (
-                ui.expansion("Reference frame", icon="help_outline")
-                .props("dense")
-                .classes("w-full text-grey-5")
-                .mark("reference-frame")
-            ):
-                self.reference = ui.label().classes("text-body2")
-                self.unconfirmed = ui.label(_ROTATION_UNCONFIRMED).classes(
-                    "text-body2",
-                )
-
-    def _build_scene(self) -> None:
-        """Build the scene and the board group one rotation turns whole.
-
-        The scene's own axes: NiceGUI's scene points the camera up along
-        +Z and places the camera at (0, -3, 5)
-        (`nicegui/elements/scene/scene.js:86-87`; the same defaults sit in
-        `nicegui/elements/scene/scene.py:30-37`), so +Z is up, the viewer
-        looks along +Y and the grid lies in the XY plane (`scene.js:155-158`).
-        The device frame of LP-6 — X to the right, Y along the face, Z
-        out of the front face — maps one-to-one onto the scene's X, Y and
-        Z, so the board drawn flat shows its front face up. `rotate_R`'s
-        matrix becomes the object's own rotation (`scene.js:29-35`).
+        The share holds a percent sign, so only the word is in capitals.
         """
-        with (
-            ui.scene(width=_SCENE_WIDTH_PX, height=280).classes(
-                "self-center",
-            ) as scene,
-            scene.group() as self.board,
-        ):
-            scene.box(3.0, 2.0, 0.3).material(_BOARD_COLOUR)
-            for tip, name, colour in _BOARD_AXES:
-                scene.line([0.0, 0.0, 0.0], list(tip)).material(colour)
-                scene.text(
-                    name,
-                    f"font-size: 14px; font-weight: bold; color: {colour}",
-                ).move(*tip)
-
-    def _build_euler(self) -> None:
-        """Build the Euler readouts of the selected rotation source.
-
-        Each angle is a large fixed-width readout; `euler` holds the same
-        reading as one line for a screen reader, and the convention sits in
-        the header's information tooltip.
-        """
-        with self._card().classes("col"):
-            with (
-                self._header("Euler angles", "explore"),
-                self._info("euler-convention"),
-            ):
-                self.convention = ui.label()
-            self._euler_source = ui.label().classes("text-caption text-grey-5")
-            self._readouts: list[ui.label] = []
-            with ui.row().classes("w-full justify-around items-start q-py-md"):
-                for name in ("yaw", "pitch", "roll"):
-                    with ui.element("div").classes("column items-center"):
-                        ui.label(name).classes("text-overline text-grey-5")
-                        with ui.row().classes("items-baseline no-wrap gap-1"):
-                            self._readouts.append(
-                                ui.label(NO_READING)
-                                .classes(
-                                    "text-h4 text-weight-medium font-mono tabular-nums",
-                                )
-                                .mark(f"readout-{name}"),
-                            )
-                            ui.label("°").classes("text-h6 text-grey-5")
-            self.euler = ui.label().classes("sr-only")
-
-    def _build_motion(self) -> None:
-        """Build one plot card per plotted vector sensor, in one row."""
-        self.motion: dict[int, ui.echart] = {}
-        self.motion_notes: dict[int, ui.label] = {}
-        self._motion_hints: dict[int, ui.label] = {}
-        hint = empty_hint(self._board())
-        with ui.row().classes("w-full items-stretch"):
-            for sensor, spec in MOTION_PLOTS.items():
-                with self._card().classes("col").style("min-width: 14rem"):
-                    self._header(f"{spec.label} (0x{sensor:02X})", "show_chart")
-                    self.motion_notes[sensor] = ui.label().classes(
-                        "text-caption text-grey-5",
-                    )
-                    self._motion_hints[sensor] = ui.label(hint).classes(
-                        "text-caption text-grey-4",
-                    )
-                    self.motion[sensor] = ui.echart(
-                        options=motion_options(sensor, None),
-                    )
-
-    def _build_calibration(self) -> None:
-        """Build the calibration state and the tare and calibrate controls."""
-        with (
-            self._header("Accuracy and calibration", "tune"),
-            self._info("accuracy-levels"),
-        ):
-            ui.label(
-                "The hub's accuracy estimate for each sensor: unreliable, low, "
-                "medium or high (1000-3927 §3.1.5).",
+        with ui.element("div").classes("deck-replay-lamp row items-center no-wrap"):
+            ui.icon("replay", size="16px")
+            ui.label("replay").classes("deck-caps")
+            self._replay_lamp_bar = (
+                ui.linear_progress(value=0.0, show_value=False)
+                .props("size=4px color=primary track-color=grey-9")
+                .style("width: 80px")
+                .mark("replay-lamp-bar")
             )
-        self._accuracy_chips: dict[int, ui.chip] = {}
-        with ui.grid(columns="auto 1fr").classes("w-full items-center gap-y-1"):
-            for sensor, name in _CALIBRATED_SENSORS:
-                ui.label(name).classes("text-body2")
-                self._accuracy_chips[sensor] = (
-                    ui.chip(
-                        _NOT_REPORTING,
-                        color=MUTED_TONE.colour,
-                        text_color=MUTED_TONE.text_colour,
+            self._replay_lamp_share = ui.label().classes("deck-num")
+
+    def _build_command_path(self) -> None:
+        """Build the command-path line with Retry, and the note beside it."""
+        with ui.row().classes("w-full items-center no-wrap q-px-xs"):
+            ui.icon("terminal", size="16px", color="grey-6")
+            self.controller = ui.label().classes("text-caption text-grey-5")
+            if self._sources.commands is not None:
+                self.retry = (
+                    ui.button(
+                        "Retry connect",
+                        icon="refresh",
+                        on_click=self._retry_clicked,
                     )
-                    .props("square dense")
-                    .classes("justify-self-start")
-                    .mark(f"accuracy-{name}")
+                    .props("outline dense size=sm color=warning")
+                    .mark("retry")
                 )
-        with self._banner(
-            "positive",
-            "verified",
-            "high-banner",
-        ) as self._calibration_banner:
+                self.retry.disable()
+            ui.space()
+            self.note = StatusLine()
+
+    def _build_high_banner(self) -> None:
+        """Build the banner that names the sensors the hub reports high.
+
+        It sits above the views, so it shows whichever view is open.
+        """
+        with self._banner("high-banner") as self._calibration_banner:
+            self._calibration_banner.classes("deck-good text-positive")
+            ui.icon("verified", size="sm")
             # The line is a lower-case phrase; the banner sets it as a
             # sentence by capitalising its first letter.
             self._calibration_high = ui.label().classes(
                 "text-subtitle2 text-weight-medium first-letter:uppercase",
             )
-        with (
-            ui.expansion("What the accuracy means", icon="help_outline")
-            .props("dense")
-            .classes("w-full text-grey-5")
-            .mark("accuracy-note")
-        ):
-            ui.label(_CALIBRATION_ACCURACY_NOTE).classes("text-body2")
-        self._section("Calibration state")
-        self.calibration = ui.label().classes("text-body2")
-        self.response = ui.label().classes("text-caption text-grey-5 font-mono")
-        self._section("Procedure (1000-3927 §3.2)")
-        ui.label("To calibrate, with the routines switched on:").classes(
-            "text-body2",
-        )
-        for number, step in enumerate(_CALIBRATION_PROCEDURE, start=1):
-            with ui.row().classes("w-full items-start no-wrap"):
-                ui.badge(str(number), color="primary").props("rounded")
-                ui.label(step).classes("text-body2 col")
-        self._section("Routines")
-        with ui.row().classes("w-full items-center"):
-            self.accel = ui.switch("accelerometer", value=True).mark("accel")
-            self.gyro = ui.switch("gyroscope", value=False).mark("gyro")
-            self.mag = ui.switch("magnetometer", value=True).mark("mag")
-        with ui.row().classes("w-full items-start no-wrap text-warning"):
-            ui.icon("warning", size="xs")
-            ui.label(_CALIBRATION_GYROSCOPE_CAUTION).classes("text-body2 col")
-        with ui.row().classes("w-full items-center"):
-            self.calibrate = (
-                self._board_control("Calibrate", self._calibrate_clicked)
-                .props("icon=tune")
-                .mark("calibrate")
-            )
-            self.calget = (
-                self._board_control(
-                    "Read calibration state",
-                    self._calget_clicked,
+
+    def _build_live(self) -> None:
+        """Build the Live view: attitude, calibration, stream and plots.
+
+        The attitude panel is the largest; beside it the accuracy of the
+        calibrated sensors leads into the Calibrate view and the stream
+        lists the sensors reporting with their rates. The plots run the
+        width of the page below them. In a window narrower than 1024 px the
+        attitude panel takes the width, the calibration and stream panels
+        share the next row, and below 768 px every panel stacks.
+        """
+        with ui.element("div").classes("w-full grid grid-cols-1 lg:grid-cols-3 gap-3"):
+            self._build_orientation()
+            with ui.element("div").classes(
+                "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-3 "
+                "content-start min-w-0",
+            ):
+                self._build_live_accuracy()
+                self._build_stream()
+            self._build_motion()
+
+    def _build_orientation(self) -> None:
+        """Build the attitude panel: board view, readouts and source select."""
+        with panel().classes("lg:col-span-2 column gap-2"):
+            with ui.row().classes("w-full items-center no-wrap"):
+                kicker("Attitude")
+                ui.space()
+                self.rotation_choice = (
+                    ui.select(
+                        options=rotation_options(),
+                        value=_DEFAULT_ROTATION_SOURCE,
+                        label="rotation source",
+                    )
+                    .props("dense borderless options-dense")
+                    .style("min-width: 17rem")
                 )
-                .props("icon=download outline")
-                .mark("calget")
+                with self._info("reference-frame"):
+                    self.reference = ui.label()
+                    self.unconfirmed = ui.label(_ROTATION_UNCONFIRMED).classes(
+                        "q-mt-xs",
+                    )
+            with ui.row().classes("w-full items-center justify-center gap-6"):
+                with ui.element("div").classes("relative"):
+                    self._build_scene()
+                    with (
+                        ui.column()
+                        .classes(
+                            "absolute-center items-center gap-1 q-pa-md "
+                            "deck-overlay text-center",
+                        )
+                        .mark("orientation-empty") as self._orientation_empty
+                    ):
+                        ui.icon("hourglass_empty", size="sm", color="grey-5")
+                        self.orientation_state = ui.label().classes(
+                            "text-body2 text-grey-4",
+                        )
+                        if self._board():
+                            ui.button(
+                                "Open the Sensors view",
+                                icon="arrow_forward",
+                                on_click=lambda: self._open("sensors"),
+                            ).props("flat dense no-caps color=primary").mark(
+                                "open-sensors",
+                            )
+                self._build_euler()
+            self.euler = ui.label().classes("sr-only")
+
+    def _build_scene(self) -> None:
+        """Build the scene and the board group one rotation turns whole.
+
+        The scene's own axes: NiceGUI's scene points the camera up along
+        +Z (`nicegui/elements/scene/scene.js:86-87`), so +Z is up. The
+        camera is moved to (0, -3.1, 2.5) looking at the origin, so the
+        viewer looks along +Y and down onto the floor grid, drawn here in
+        the XY plane below the board. The device frame of LP-6 — X to the
+        right, Y along the face, Z out of the front face — maps one-to-one
+        onto the scene's X, Y and Z, so the board drawn flat shows its
+        front face up. `rotate_R`'s matrix becomes the object's own
+        rotation (`scene.js:29-35`).
+        """
+        with ui.scene(
+            width=_SCENE_WIDTH_PX,
+            height=_SCENE_HEIGHT_PX,
+            grid=False,
+            background_color=_SCENE_BACKGROUND,
+        ) as scene:
+            for step in range(-_FLOOR_LINES, _FLOOR_LINES + 1):
+                offset = step * _FLOOR_STEP
+                reach = _FLOOR_LINES * _FLOOR_STEP
+                scene.line(
+                    [offset, -reach, _FLOOR_Z],
+                    [offset, reach, _FLOOR_Z],
+                ).material(_FLOOR_COLOUR)
+                scene.line(
+                    [-reach, offset, _FLOOR_Z],
+                    [reach, offset, _FLOOR_Z],
+                ).material(_FLOOR_COLOUR)
+            with scene.group() as self.board:
+                scene.box(3.0, 2.0, 0.3).material(_BOARD_COLOUR)
+                for start, end in _BOARD_EDGES:
+                    scene.line(list(start), list(end)).material(
+                        _BOARD_EDGE_COLOUR,
+                    )
+                for tip, name, colour in _BOARD_AXES:
+                    scene.line([0.0, 0.0, 0.0], list(tip)).material(colour)
+                    scene.text(
+                        name,
+                        f"font-size: 14px; font-weight: bold; color: {colour}",
+                    ).move(*tip)
+            scene.move_camera(x=0.0, y=-3.1, z=2.5, duration=0.0)
+
+    def _build_euler(self) -> None:
+        """Build the yaw, pitch and roll readouts of the selected source.
+
+        Each angle is a large, thin, fixed-width readout; `euler` holds the
+        same reading as one line for a screen reader, and the convention
+        sits in the information tooltip beside the source's name.
+        """
+        self._readouts: list[ui.label] = []
+        with ui.column().classes("gap-4").style("min-width: 13rem"):
+            for name in ("yaw", "pitch", "roll"):
+                with ui.column().classes("gap-1"):
+                    with ui.row().classes("items-center gap-2"):
+                        ui.element("span").classes("deck-tick")
+                        kicker(name)
+                    with ui.row().classes("items-start no-wrap gap-1"):
+                        self._readouts.append(
+                            ui.label(NO_READING)
+                            .classes("deck-readout deck-num")
+                            .mark(f"readout-{name}"),
+                        )
+                        ui.label("°").classes("deck-readout-unit")
+            with ui.row().classes("items-center no-wrap gap-2"):
+                self._euler_source = ui.label().classes("text-caption text-grey-5")
+                with self._info("euler-convention", "help_outline"):
+                    self.convention = ui.label()
+
+    def _build_live_accuracy(self) -> None:
+        """Build the accuracy summary of the calibrated sensors.
+
+        Each sensor has its colour, a four-segment meter and its level; the
+        button opens the Calibrate view, where the procedure is.
+        """
+        self._live_meters: dict[int, list[ui.element]] = {}
+        self._live_levels: dict[int, ui.label] = {}
+        with panel().classes("column gap-3 w-full"):
+            with ui.row().classes("w-full items-center no-wrap"):
+                kicker("Calibration")
+                ui.space()
+                ui.button(
+                    "Calibrate",
+                    icon="arrow_forward",
+                    on_click=lambda: self._open("calibrate"),
+                ).props("flat dense no-caps color=primary").mark("open-calibrate")
+            with ui.grid(columns="auto 1fr auto").classes(
+                "w-full items-center gap-x-3 gap-y-2",
+            ):
+                for sensor, name in _CALIBRATED_SENSORS:
+                    with ui.row().classes("items-center no-wrap gap-2"):
+                        self._dot(sensor_colour(sensor))
+                        ui.label(name.capitalize()).classes("text-body2")
+                    self._live_meters[sensor] = self._meter(f"live-meter-{name}")
+                    self._live_levels[sensor] = (
+                        ui.label(_NOT_REPORTING)
+                        .classes("text-caption text-grey-6")
+                        .mark(f"live-accuracy-{name}")
+                    )
+
+    @staticmethod
+    def _meter(marker: str) -> list[ui.element]:
+        """Build an unlit four-segment accuracy meter and return its segments."""
+        with ui.row().classes("no-wrap gap-1 w-full").mark(marker):
+            return [
+                ui.element("div").classes(_segment_classes(UNLIT_SEGMENT))
+                for _ in ACCURACY_NAMES
+            ]
+
+    def _build_stream(self) -> None:
+        """Build the stream summary: each reporting sensor and its rate.
+
+        A row is built for every sensor the bench can enable and shown
+        while that sensor has a sample in the window.
+        """
+        self._stream_rows: dict[int, ui.row] = {}
+        self._stream_rates: dict[int, ui.label] = {}
+        with panel().classes("column gap-2 w-full"):
+            kicker("Stream")
+            self._stream_empty = ui.label(self._no_sensor_text()).classes(
+                "text-caption text-grey-5",
             )
-        ui.label(
-            "Calibrate also turns the planar-accelerometer and on-table routines off.",
-        ).classes("text-caption text-grey-5")
-        self._section("Tare")
-        with ui.row().classes("w-full items-end"):
+            for sensor in sorted(MAX_RATE_HZ):
+                with (
+                    ui.row()
+                    .classes("w-full items-center no-wrap gap-2")
+                    .mark(f"stream-{sensor:02x}") as row
+                ):
+                    self._dot(sensor_colour(sensor))
+                    ui.label(sensor_name(sensor)).classes("text-body2 col")
+                    self._stream_rates[sensor] = ui.label().classes(
+                        "text-body2 deck-num text-grey-4",
+                    )
+                row.set_visibility(False)
+                self._stream_rows[sensor] = row
+            ui.separator().classes("deck-rule")
+            self.line = StatusLine()
+
+    def _build_motion(self) -> None:
+        """Build the plots, one trace row per plotted vector sensor.
+
+        Beside each trace sit its sensor's name in its colour, the latest
+        x, y and z values and the note saying what the trace shows.
+        """
+        self.motion: dict[int, ui.echart] = {}
+        self.motion_notes: dict[int, ui.label] = {}
+        self._motion_hints: dict[int, ui.label] = {}
+        self._vector_readouts: dict[int, list[ui.label]] = {}
+        with panel().classes("lg:col-span-3 column gap-0").style("padding: 4px 16px"):
+            for sensor, spec in MOTION_PLOTS.items():
+                colour = sensor_colour(sensor)
+                with ui.row().classes("deck-scope w-full items-center gap-4 q-py-sm"):
+                    with ui.column().classes("gap-1").style("width: 15rem"):
+                        with ui.row().classes("items-center no-wrap gap-2"):
+                            self._dot(colour)
+                            ui.label(f"{spec.label} (0x{sensor:02X})").classes(
+                                "text-body2 text-weight-medium",
+                            )
+                        with ui.row().classes("no-wrap gap-3"):
+                            readouts: list[ui.label] = []
+                            for axis, alpha in zip("xyz", AXIS_ALPHAS, strict=True):
+                                with ui.column().classes("gap-0"):
+                                    ui.label(axis).classes("text-caption").style(
+                                        f"color: {colour}{alpha}",
+                                    )
+                                    readouts.append(
+                                        ui.label(NO_READING)
+                                        .classes("deck-vector deck-num")
+                                        .mark(f"vector-{sensor:02x}-{axis}"),
+                                    )
+                            self._vector_readouts[sensor] = readouts
+                        self.motion_notes[sensor] = ui.label().classes(
+                            "text-caption text-grey-6",
+                        )
+                    with (
+                        ui.element("div")
+                        .classes("col relative")
+                        .style(
+                            "min-width: 16rem",
+                        )
+                    ):
+                        self.motion[sensor] = ui.echart(
+                            options=motion_options(sensor, None),
+                        ).style("height: 120px; width: 100%")
+                        self._motion_hints[sensor] = (
+                            ui.label(plot_hint(self._board(), enabled=False))
+                            .classes(
+                                "absolute-center text-caption text-grey-5 "
+                                "text-center deck-overlay q-px-sm",
+                            )
+                            .mark(f"plot-hint-{sensor:02x}")
+                        )
+
+    def _build_calibrate(self) -> None:
+        """Build the Calibrate view: the guided flow, the steps and controls.
+
+        The guided flow is a disabled placeholder until it is built. The
+        three steps of the procedure of 1000-3927 §3.2 follow, each with
+        its sensor's accuracy, then the routine switches with Calibrate and
+        Read calibration state, the decoded state, and the tare controls.
+        """
+        with ui.column().classes("w-full gap-3"):
+            self._build_guided_placeholder()
+            with ui.row().classes("w-full items-center no-wrap q-px-xs"):
+                kicker("Procedure")
+                ui.label("1000-3927 §3.2").classes("text-caption text-grey-6")
+                with self._info("accuracy-levels"):
+                    ui.label(
+                        "The hub's accuracy estimate for each sensor: "
+                        "unreliable, low, medium or high (1000-3927 §3.1.5).",
+                    )
+                ui.label("To calibrate, with the routines switched on:").classes(
+                    "text-caption text-grey-4 q-ml-md",
+                )
+            self._build_steps()
+            with (
+                ui.expansion("What the accuracy means", icon="help_outline")
+                .props("dense")
+                .classes("w-full text-grey-5")
+                .mark("accuracy-note")
+            ):
+                ui.label(_CALIBRATION_ACCURACY_NOTE).classes("text-body2")
+            with ui.element("div").classes(
+                "w-full grid grid-cols-1 md:grid-cols-2 gap-3",
+            ):
+                self._build_routines()
+                self._build_tare()
+
+    def _build_guided_placeholder(self) -> None:
+        """Build the marked place of the guided flow, with its control disabled."""
+        with (
+            ui.row()
+            .classes("w-full items-center no-wrap gap-4 deck-guided")
+            .mark("guided-placeholder")
+        ):
+            ui.icon("route", size="lg", color="accent")
+            with ui.column().classes("col gap-1"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.label("Guided calibration").classes(
+                        "text-h6 text-weight-regular text-accent",
+                    )
+                    ui.badge("not yet available", color="grey-9").props(
+                        "outline",
+                    ).classes("text-grey-5")
+                ui.label(
+                    "A step-by-step walk through the procedure below, one sensor "
+                    "at a time, will take this place. Until then, follow the "
+                    "steps and watch each sensor's accuracy.",
+                ).classes("text-body2 text-grey-5")
+            ui.button("Start", icon="play_arrow").props(
+                "outline no-caps color=accent",
+            ).mark("guided-start").disable()
+
+    def _build_steps(self) -> None:
+        """Build one numbered column per step, with its sensor's accuracy."""
+        self._accuracy_chips: dict[int, ui.chip] = {}
+        self._step_meters: dict[int, list[ui.element]] = {}
+        with ui.element("div").classes("w-full grid grid-cols-1 lg:grid-cols-3 gap-3"):
+            for number, ((sensor, name), step) in enumerate(
+                zip(_CALIBRATED_SENSORS, _CALIBRATION_PROCEDURE, strict=True),
+                start=1,
+            ):
+                with panel().classes("column gap-2"):
+                    with ui.row().classes("w-full items-center no-wrap gap-3"):
+                        ui.label(f"{number:02d}").classes("deck-numeral deck-num")
+                        self._dot(sensor_colour(sensor))
+                        ui.label(name.capitalize()).classes(
+                            "text-subtitle1 text-weight-medium col",
+                        )
+                        self._accuracy_chips[sensor] = (
+                            ui.chip(
+                                _NOT_REPORTING,
+                                color=MUTED_TONE.colour,
+                                text_color=MUTED_TONE.text_colour,
+                            )
+                            .props("square dense")
+                            .mark(f"accuracy-{name}")
+                        )
+                    self._step_meters[sensor] = self._meter(f"step-meter-{name}")
+                    with ui.row().classes("w-full no-wrap gap-1"):
+                        for level in ACCURACY_NAMES:
+                            ui.label(level).classes(
+                                "col text-grey-6 deck-meter-label",
+                            )
+                    # Each step leads with its sensor's name, which the
+                    # column's heading already gives.
+                    ui.label(step.split(": ", 1)[1]).classes(
+                        "text-body2 text-grey-4 first-letter:uppercase",
+                    )
+
+    def _build_routines(self) -> None:
+        """Build the routine switches, Calibrate, and the calibration state."""
+        with panel().classes("column gap-2"):
+            kicker("Routines")
+            with ui.row().classes("w-full items-center"):
+                self.accel = ui.switch("accelerometer", value=True).mark("accel")
+                self.gyro = ui.switch("gyroscope", value=False).mark("gyro")
+                self.mag = ui.switch("magnetometer", value=True).mark("mag")
+            with ui.row().classes("w-full items-start no-wrap text-warning"):
+                ui.icon("warning", size="xs")
+                ui.label(_CALIBRATION_GYROSCOPE_CAUTION).classes("text-caption col")
+            with ui.row().classes("w-full items-center"):
+                self.calibrate = (
+                    self._board_control("Calibrate", self._calibrate_clicked)
+                    .props("unelevated color=primary text-color=dark icon=tune")
+                    .mark("calibrate")
+                )
+                self.calget = (
+                    self._board_control(
+                        "Read calibration state",
+                        self._calget_clicked,
+                    )
+                    .props("outline color=primary icon=download")
+                    .mark("calget")
+                )
+            ui.label(
+                "Calibrate also turns the planar-accelerometer and on-table "
+                "routines off.",
+            ).classes("text-caption text-grey-6")
+            kicker("Calibration state").classes("q-mt-sm")
+            self.calibration = ui.label().classes("text-body2")
+            self.response = ui.label().classes("text-caption text-grey-6 font-mono")
+
+    def _build_tare(self) -> None:
+        """Build the tare controls."""
+        with panel().classes("column gap-2"):
+            kicker("Tare")
             self.axes = (
                 ui.select(
                     options=dict(TARE_AXES_NAMES),
@@ -1039,7 +1267,7 @@ class Page:
                     label="tare axes",
                 )
                 .props("dense outlined")
-                .classes("col")
+                .classes("w-full")
             )
             self.basis = (
                 ui.select(
@@ -1048,70 +1276,159 @@ class Page:
                     label="tare basis",
                 )
                 .props("dense outlined")
-                .classes("col")
+                .classes("w-full")
             )
             self.tare = (
                 self._board_control("Tare", self._tare_clicked)
-                .props("icon=center_focus_strong")
+                .props(
+                    "unelevated color=primary text-color=dark icon=center_focus_strong",
+                )
+                .classes("self-start")
                 .mark("tare")
             )
 
+    def _build_sensors(self) -> None:
+        """Build the Sensors view: the sensors table and the enable controls."""
+        with panel().classes("column gap-3 w-full"):
+            kicker("Reported sensors")
+            self.sensors = (
+                ui.table(
+                    columns=_SENSOR_COLUMNS,
+                    rows=[],
+                    row_key="sensor",
+                )
+                .classes("w-full")
+                .props(f'flat dense no-data-label="{self._no_sensor_text()}"')
+            )
+            kicker("Enable a sensor").classes("q-mt-sm")
+            with ui.row().classes("w-full items-end"):
+                self.sensor_choice = (
+                    ui.select(
+                        options=sensor_options(),
+                        value=0x01,
+                        label="sensor",
+                    )
+                    .props("dense outlined")
+                    .classes("col-12 col-md")
+                )
+                self.interval = (
+                    ui.number(
+                        label="report interval (µs)",
+                        value=_DEFAULT_INTERVAL_US,
+                    )
+                    .props("dense outlined")
+                    .style("width: 12rem")
+                )
+                self.enable = (
+                    self._board_control("Enable", self._enable_clicked)
+                    .props("unelevated color=primary text-color=dark icon=play_arrow")
+                    .mark("enable")
+                )
+                self.disable = (
+                    self._board_control("Disable", self._disable_clicked)
+                    .props("outline color=primary icon=stop")
+                    .mark("disable")
+                )
+
+    def _no_sensor_text(self) -> str:
+        """Return a table's empty state: no sensor yet, and what to do next."""
+        return table_hint(self._board())
+
+    def _build_health(self) -> None:
+        """Build the Health view: the stream health table."""
+        with panel().classes("column gap-3 w-full"):
+            kicker("Rolling two second window")
+            self.health = (
+                ui.table(
+                    columns=HEALTH_COLUMNS,
+                    rows=[],
+                    row_key="sensor",
+                )
+                .classes("w-full")
+                .props(f'flat dense no-data-label="{self._no_sensor_text()}"')
+            )
+
+    def _build_session(self) -> None:
+        """Build the Session view: the replay and recording controls."""
+        with ui.element("div").classes("w-full grid grid-cols-1 md:grid-cols-2 gap-3"):
+            if self._sources.replay is not None:
+                self._build_replay()
+            if self._sources.recording is not None:
+                self._build_recording()
+
     def _build_recording(self) -> None:
         """Build the record button and its state line."""
-        with ui.row().classes("w-full items-center no-wrap"):
-            self._recording_chip = (
-                ui.chip(
-                    _RECORDING_IDLE,
-                    icon="fiber_manual_record",
-                    color=MUTED_TONE.colour,
-                    text_color=MUTED_TONE.text_colour,
+        with panel().classes("column gap-3"):
+            kicker("Recording")
+            with ui.row().classes("w-full items-center no-wrap"):
+                self._recording_chip = (
+                    ui.chip(
+                        _RECORDING_IDLE,
+                        icon="fiber_manual_record",
+                        color=MUTED_TONE.colour,
+                        text_color=MUTED_TONE.text_colour,
+                    )
+                    .props("square dense")
+                    .mark("recording-chip")
                 )
-                .props("square dense")
-                .mark("recording-chip")
-            )
-            self.recording_state = ui.label().classes("text-body2 col")
-        with ui.row():
-            self.record_start = (
-                self._any_control("Start", self._record_start_clicked)
-                .props("icon=fiber_manual_record color=negative")
-                .mark("record-start")
-            )
-            self.record_stop = (
-                self._any_control("Stop", self._record_stop_clicked)
-                .props("icon=stop outline")
-                .mark("record-stop")
-            )
+                self.recording_state = ui.label().classes("text-body2 col")
+            with ui.row():
+                self.record_start = (
+                    self._any_control("Start", self._record_start_clicked)
+                    .props(
+                        "unelevated icon=fiber_manual_record color=negative "
+                        "text-color=dark",
+                    )
+                    .mark("record-start")
+                )
+                self.record_stop = (
+                    self._any_control("Stop", self._record_stop_clicked)
+                    .props("outline color=primary icon=stop")
+                    .mark("record-stop")
+                )
 
     def _build_replay(self) -> None:
         """Build the replay progress and its hold and restart controls."""
-        self.progress = ui.label().classes("text-body2")
-        self._progress_bar = ui.linear_progress(
-            value=0.0,
-            show_value=False,
-        ).props("rounded size=8px")
-        with ui.row():
-            self.hold = (
-                self._any_control("Hold", self._hold_clicked)
-                .props("icon=pause")
-                .mark("hold")
+        with panel().classes("column gap-3"):
+            kicker("Replay")
+            self.progress = ui.label().classes("text-h6 text-weight-light deck-num")
+            self._progress_bar = (
+                ui.linear_progress(value=0.0, show_value=False)
+                .props("size=8px color=primary track-color=grey-9")
+                .mark("replay-progress")
             )
-            self.restart = (
-                self._any_control("Restart", self._restart_clicked)
-                .props("icon=replay outline")
-                .mark("restart")
-            )
+            with ui.row():
+                self.hold = (
+                    self._any_control("Hold", self._hold_clicked)
+                    .props("unelevated color=primary text-color=dark icon=pause")
+                    .mark("hold")
+                )
+                self.restart = (
+                    self._any_control("Restart", self._restart_clicked)
+                    .props("outline color=primary icon=replay")
+                    .mark("restart")
+                )
+
+    def _open(self, view: str) -> None:
+        """Show `view`."""
+        self._views.set_value(view)
 
     def refresh(self) -> None:
         """Read the sources and update every widget; nothing here raises."""
         sources = self._sources
         sources.tick()
         current = sources.snapshot()
-        self.bar.update(sources.status())
+        status = sources.status()
+        self.bar.update(status)
         commands = sources.commands
+        enabled: Container[int] = ()
         if commands is None:
             self._show_sensors(sensor_rows(current, (), {}))
+            phase = None
         else:
             state = commands.state()
+            enabled = state.enabled
+            phase = state.phase
             self.controller.set_text(controller_text(state))
             if state.phase is Phase.REFUSED:
                 self.retry.enable()
@@ -1121,12 +1438,15 @@ class Page:
                 sensor_rows(current, state.enabled, state.commanded),
             )
             self._refresh_stall(current, state)
-        self._refresh_orientation(current)
+        reporting = _reporting(current)
+        self._refresh_lamps(phase, bool(reporting), status)
+        self._refresh_orientation(current, enabled)
         rows = health_rows(current)
         if rows != self._health_rows:
             self._health_rows = rows
             self.health.rows = rows
-        self._refresh_motion(current)
+        self._refresh_motion(current, enabled)
+        self._refresh_stream(reporting)
         self._refresh_accuracy(current)
         self.calibration.set_text(calibration_text(current.calibration))
         self.response.set_text(response_text(current.response_line))
@@ -1135,6 +1455,25 @@ class Page:
         if sources.replay is not None:
             self._refresh_replay(sources.replay)
         self.line.update(summary(current))
+
+    def _refresh_lamps(
+        self,
+        phase: Phase | None,
+        flowing: bool,
+        status: Status,
+    ) -> None:
+        """Light the stream and command lamps from this refresh's state."""
+        paint_lamp(
+            self._stream_lamp,
+            stream_lamp(
+                stalled=bool(self.stall.text),
+                flowing=flowing,
+                live=status.state is State.CONNECTED,
+            ),
+        )
+        text, lit = command_lamp(phase)
+        self._command_lamp.set_text(text)
+        paint_lamp(self._command_lamp, lit)
 
     def _refresh_stall(self, current: Snapshot, state: ControllerState) -> None:
         """Warn when a live, enabled bench has sent no telemetry for a while.
@@ -1168,11 +1507,18 @@ class Page:
         self._stall_alert.set_visibility(bool(self.stall.text))
 
     def _refresh_accuracy(self, current: Snapshot) -> None:
-        """Colour each accuracy chip by its level and show the high banner."""
+        """Show each accuracy as a chip, a meter and a word, and the banner."""
         for sensor, (text, level) in _calibration_accuracy(current).items():
             chip = self._accuracy_chips[sensor]
             chip.set_text(text)
             _paint(chip, accuracy_tone(level))
+            segments = meter_segments(level)
+            for meter in (self._live_meters[sensor], self._step_meters[sensor]):
+                for segment, colour in zip(meter, segments, strict=True):
+                    segment.classes(replace=_segment_classes(colour))
+            word = self._live_levels[sensor]
+            word.set_text(text)
+            word.classes(replace=_level_word_classes(level))
         high = _calibration_high_text(current, self._switched_on())
         self._calibration_high.set_text(high)
         self._calibration_banner.set_visibility(bool(high))
@@ -1196,7 +1542,18 @@ class Page:
             self._sensor_rows = rows
             self.sensors.rows = rows
 
-    def _refresh_orientation(self, current: Snapshot) -> None:
+    def _refresh_stream(self, reporting: Mapping[int, SensorStats]) -> None:
+        """Show each reporting sensor's row with its delivered rate."""
+        for sensor, row in self._stream_rows.items():
+            stats = reporting.get(sensor)
+            row.set_visibility(stats is not None)
+            if stats is not None:
+                self._stream_rates[sensor].set_text(
+                    f"{stats.figures.rate_hz:.0f} Hz",
+                )
+        self._stream_empty.set_visibility(not reporting)
+
+    def _refresh_orientation(self, current: Snapshot, enabled: Container[int]) -> None:
         """Turn the board to the selected source's latest sample."""
         sensor = int(self.rotation_choice.value)
         stats = next(
@@ -1214,7 +1571,9 @@ class Page:
         ):
             readout.set_text(text)
         if stats is None:
-            self.orientation_state.set_text(missing_rotation_text(sensor))
+            self.orientation_state.set_text(
+                _orientation_empty_text(sensor, self._board(), sensor in enabled),
+            )
             self.euler.set_text(euler_label(sensor, None, False))
         elif orientation is None:
             self.orientation_state.set_text(_NO_ORIENTATION)
@@ -1225,7 +1584,7 @@ class Page:
             self.euler.set_text(euler_label(sensor, orientation, True))
         self._orientation_empty.set_visibility(bool(self.orientation_state.text))
 
-    def _refresh_motion(self, current: Snapshot) -> None:
+    def _refresh_motion(self, current: Snapshot, enabled: Container[int]) -> None:
         """Redraw each plot whose sensor has a new sample, at most 10 Hz.
 
         A sensor whose latest sample has not changed is left alone, and a
@@ -1234,14 +1593,25 @@ class Page:
         shows an empty chart and the "no samples" note. After a replay
         restart the model is empty, so every note reads "no samples", but
         each chart keeps its last drawing until a sample arrives that
-        differs from the one last drawn.
+        differs from the one last drawn. The values beside each plot follow
+        the sensor's latest sample at every refresh.
         """
         latest = {stats.sensor: stats.latest for stats in current.sensors}
+        board = self._board()
         for sensor, chart in self.motion.items():
             sample = latest.get(sensor)
+            values = None if sample is None else sample.values
+            for readout, text in zip(
+                self._vector_readouts[sensor],
+                vector_readouts(values),
+                strict=True,
+            ):
+                readout.set_text(text)
+            hint = self._motion_hints[sensor]
+            hint.set_text(plot_hint(board, enabled=sensor in enabled))
             if sample is None:
                 self.motion_notes[sensor].set_text(no_motion_text(sensor))
-                self._motion_hints[sensor].set_visibility(True)
+                hint.set_visibility(True)
                 continue
             if self._drawn.get(sensor) == (sample.time_us, sample.seq):
                 continue
@@ -1259,7 +1629,7 @@ class Page:
                 if motion is None
                 else motion_window_text(sensor),
             )
-            self._motion_hints[sensor].set_visibility(motion is None)
+            hint.set_visibility(motion is None)
 
     def _refresh_recording(self, recording: RecordingSurface) -> None:
         active = recording.active()
@@ -1271,6 +1641,7 @@ class Page:
             self._recording_chip,
             _RECORDING_TONE if active else MUTED_TONE,
         )
+        paint_lamp(self._recording_lamp, recording_lamp(active))
         if active:
             self.record_start.disable()
         else:
@@ -1280,8 +1651,13 @@ class Page:
         paused = replay.paused()
         progress = replay.progress()
         self.progress.set_text(progress_text(progress, paused))
-        # Rounded to whole percent, so the bar is sent at most once a percent.
-        self._progress_bar.set_value(round(progress, 2))
+        # Rounded to whole percent, so a bar is sent at most once a percent.
+        share = round(progress, 2)
+        self._progress_bar.set_value(share)
+        self._replay_lamp_bar.set_value(share)
+        self._replay_lamp_share.set_text(
+            f"{progress:.0%}" + (" held" if paused else ""),
+        )
         self.hold.set_text("Resume" if paused else "Hold")
         self.hold.props(f"icon={'play_arrow' if paused else 'pause'}")
 
@@ -1395,6 +1771,32 @@ def _paint(chip: ui.chip, tone: Tone) -> None:
     """Colour `chip`; NiceGUI sends a colour only when it changes."""
     chip.set_background_color(tone.colour)
     chip.set_text_color(tone.text_colour)
+
+
+def _segment_classes(colour: str) -> str:
+    """Return the classes of one accuracy meter segment lit in `colour`."""
+    if colour == UNLIT_SEGMENT:
+        return "deck-seg deck-seg-off col"
+    return f"deck-seg bg-{colour} col"
+
+
+def _level_word_classes(level: int | None) -> str:
+    """Return the classes of the accuracy word beside a Live meter."""
+    colour = "grey-6" if level is None else accuracy_tone(level).colour
+    return f"text-caption text-{colour}"
+
+
+def _orientation_empty_text(sensor: int, board: bool, enabled: bool) -> str:
+    """Return the board view's note when the selected source has printed nothing.
+
+    A replay has no board to command, so it only waits for the recording;
+    a source this session already enabled is only waiting for its sample.
+    """
+    if not board:
+        return f"no samples of {sensor_name(sensor)} in the recording so far"
+    if enabled:
+        return f"no samples of {sensor_name(sensor)} yet; it is enabled"
+    return missing_rotation_text(sensor)
 
 
 def build_page(sources: Sources) -> Page:

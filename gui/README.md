@@ -379,25 +379,24 @@ stored data in flash. Close ends the flow from the summary.
 While the flow runs, which is while it prepares the hub, during a step and
 while the save is being sent, Calibrate and the Sensors view's Enable and
 Disable are disabled in the dashed inactive style, with a tooltip that names
-the guided calibration; Tare is disabled while the flow prepares the hub, because an
-accepted command replaces the bench's single wait for a response (LP-7) and a
-`tare` would end the wait for the `cal` response. Read calibration state stays
-on, also while a save waits for its response: its response is of the same kind
-as `cal`'s, and one that matches the routines chosen ends the flow's wait. The flow waits for the hub's calibration
-response with no time limit, because the response can be lost silently (LP-7)
-and no time for it is documented; its status line names Cancel and Read
-calibration state as the ways out. While `cal` waits for the hub's `# ready`
-the status line says so. During a step the flow stops with its reason when the
-step's sensor leaves the enabled set, when the command path is no longer live,
-and when the hub's calibration response is gone, which a `# ready` line
-causes, or names other routines than the ones chosen. For a gone response the
-reason says that the bench printed `# ready` and that the calibration settings
-do not persist across a hub reset (1000-3927 §3.1.1), so the routines are
-unconfirmed; the settings do not
-persist across a reset (1000-3927 §3.1.1) and the flow does not send `cal`
-again. A Disable, a reset or a manual `cal` from a terminal that changes the
-routines is handled this way, while one that leaves them as chosen is not a
-fault; a tare is not a fault during a step, because it leaves the calibration
+the guided calibration; Tare is disabled while the flow prepares the hub,
+because an accepted command replaces the bench's single wait for a response
+(LP-7) and a `tare` would end the wait for the `cal` response. Read calibration
+state stays on, also while a save waits for its response: its response is of
+the same kind as `cal`'s, and one that matches the routines chosen ends the
+flow's wait. The flow waits for the hub's calibration response with no time
+limit, because the response can be lost silently (LP-7) and no time for it is
+documented; its status line names Cancel and Read calibration state as the ways
+out. While `cal` waits for the hub's `# ready` the status line says so. During
+a step the flow stops with its reason when the step's sensor leaves the enabled
+set, when the command path is no longer live, and when the hub's calibration
+response is gone, which a `# ready` line causes, or names other routines than
+the ones chosen. For a gone response the reason says that the bench printed
+`# ready` and that the calibration settings do not persist across a hub reset
+(1000-3927 §3.1.1), so the routines are unconfirmed, and the flow does not send
+`cal` again. A Disable, a reset or a manual `cal` from a terminal that changes
+the routines is handled this way, while one that leaves them as chosen is not
+a fault; a tare is not a fault during a step, because it leaves the calibration
 alone.
 
 Commands the panels do not offer: `info`, which prints the constants the bench

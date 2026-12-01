@@ -128,16 +128,16 @@ def _outcome(
     waits for the hub. A detail that names the command as failed counts
     only when it is new since the command was sent: the controller writes
     no detail on success, so an older refusal of the same line stays until
-    replaced, and a refusal identical to the older one cannot be told from
-    it. A later detail can also replace the one that named a failure
+    replaced. A later detail can also replace the one that named a failure
     before the page reads it, so a `cfg` succeeds only when the controller
     holds its sensor enabled at its interval, and a `cal` only when the
     hub's calibration response (LP-7) reports status 0 and the routines
-    asked for. For `savedcd` an unchanged refusal is therefore either an
-    accepted retry or a second refusal in the same words; the result is
-    empty, the save stays sent, and `_unsettled` names the doubt for
-    `Guide.save_text`, because only the hub's `# dcd` line, which LP-7
-    prints for an accepted command alone, or a new detail settles it.
+    asked for. For `savedcd` alone an unchanged refusal matters: it is
+    either an accepted retry or a second refusal in the same words, which
+    the detail cannot tell apart; the result is empty, the save stays
+    sent, and `_unsettled` names the doubt for `Guide.save_text`, because
+    only the hub's `# dcd` line, which LP-7 prints for an accepted command
+    alone, or a new detail settles it.
     """
     command = pending.command
     detail = state.detail

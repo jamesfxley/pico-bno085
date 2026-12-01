@@ -25,6 +25,8 @@ __all__ = (
 # a unit or a symbol (µ becomes M), so text holding anything else keeps
 # the case it was written in.
 _PLAIN_WORDS = re.compile(r"[A-Za-z]+( [A-Za-z]+)*")
+# An unlit lamp is grey-6, whose visible colour is the theme's override
+# (#8a8a8a), not Quasar's own grey-6 (#757575), which is below 4.5:1 on a panel.
 _OFF_COLOUR = "grey-6"
 
 

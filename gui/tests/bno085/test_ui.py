@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The page under NiceGUI's headless user simulation."""
 
+import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TypeVar, cast
@@ -35,6 +36,7 @@ from pico_gui_bno085.panel import (
     Sources,
     convention_text,
     missing_rotation_text,
+    motion_options,
     motion_window_text,
     no_motion_text,
     reference_text,
@@ -1850,18 +1852,74 @@ async def test_the_orientation_readout_for_a_screen_reader_stays_hidden(
     assert "sr-only" in page.euler.classes
 
 
+def overrides_layer(user: User) -> str:
+    """Return the body of the theme's `@layer overrides` block."""
+    assert user.client is not None
+    css = user.client.head_html
+    opening = "@layer overrides {"
+    start = css.index(opening) + len(opening)
+    depth = 1
+    for index in range(start, len(css)):
+        depth += {"{": 1, "}": -1}.get(css[index], 0)
+        if depth == 0:
+            return css[start:index]
+    pytest.fail("the overrides layer is not closed")
+
+
+def contrast(foreground: str, background: str) -> float:
+    """Return the WCAG 2 contrast ratio of two `#rrggbb` colours."""
+
+    def luminance(colour: str) -> float:
+        channels = [int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [
+            c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+            for c in channels
+        ]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    light, dark = sorted((luminance(foreground), luminance(background)))[::-1]
+    return (light + 0.05) / (dark + 0.05)
+
+
+# The lighter end of a panel's gradient, the darkest small text sits on.
+PANEL = "#0b1016"
+
+
+async def test_small_text_colours_reach_four_and_a_half_to_one(user: User) -> None:
+    await open_page(user, replay_sources(replayed()))
+    assert user.client is not None
+    dim = re.search(r"--deck-dim: (#[0-9a-f]{6});", user.client.head_html)
+    assert dim is not None
+    grey = re.search(
+        r"\.text-grey-6 \{ color: (#[0-9a-f]{6}) !important; \}",
+        overrides_layer(user),
+    )
+    assert grey is not None
+    options = motion_options(0x01, None)
+    axes = [
+        cast("dict[str, dict[str, str]]", options[name]) for name in ("xAxis", "yAxis")
+    ]
+    labels = [axis["axisLabel"]["color"] for axis in axes]
+    for colour in (dim[1], grey[1], *labels):
+        assert contrast(colour, PANEL) >= 4.5, colour
+
+
 async def test_a_control_without_a_board_looks_disabled_and_says_why(
     user: User,
 ) -> None:
     await open_page(user, replay_sources(replayed()))
-    assert user.client is not None
-    css = user.client.head_html
+    layer = overrides_layer(user)
     # Quasar alone dims a disabled button to .7, which leaves a solid one
-    # looking live; the theme draws it flat, with no fill.
-    assert "@layer overrides" in css
-    assert ".q-btn.disabled" in css
-    assert "opacity: 1 !important" in css
-    assert "background: transparent !important" in css
+    # looking live; the theme draws it flat, with no fill and a dashed edge.
+    # Outside the layer an important rule loses to Quasar's.
+    assert ".q-btn.disabled, .q-btn[disabled] {" in layer
+    for declaration in (
+        "opacity: 1 !important",
+        "background: transparent !important",
+        "border: 1px dashed #3a4856 !important",
+        "cursor: not-allowed !important",
+    ):
+        assert declaration in layer, declaration
     for marker in ("enable", "disable", "tare", "calibrate", "calget"):
         (button,) = every(user, ui.button, marker=marker)
         assert not button.enabled, marker

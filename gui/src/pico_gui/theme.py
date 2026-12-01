@@ -26,10 +26,17 @@ _PALETTE = {
 }
 # NiceGUI pads a card and spaces a row or a column by its two variables, so
 # one rule sets the spacing of the whole page. The `deck-` classes are the
-# widgets of `pico_gui._deck`. The rules that beat a Quasar `!important` sit in
-# NiceGUI's `overrides` layer, which an important declaration needs to win.
-# Small text is at least 4.5:1 against its panel
-# (WCAG 2), and a disabled button is flat and dashed, never merely dimmed.
+# widgets of `pico_gui._deck`. Small text is at least 4.5:1 against its
+# panel (WCAG 2).
+#
+# NiceGUI declares the cascade layers `theme, base, quasar, nicegui,
+# components, utilities, overrides, quasar_importants`. For `!important`
+# declarations the layer order reverses, so Quasar's important rules in
+# `quasar_importants` beat every unlayered important rule and lose to an
+# important rule in `overrides`. The rules that must beat a Quasar
+# `!important` therefore sit in `overrides`: the grey-6 text colour, raised
+# from Quasar's #757575 to 4.5:1, and the disabled button, drawn flat and
+# dashed rather than merely dimmed.
 _CSS = """
 :root {
   --nicegui-default-padding: 1rem;
@@ -64,7 +71,6 @@ body { color: var(--deck-ink); }
 .deck-lamp.q-chip {
   border-radius: 3px; font-size: 11px; letter-spacing: .14em; margin: 0;
 }
-.deck-lamp.q-chip--outline { background: #080c10 !important; }
 .deck-lamp.q-chip--outline .q-icon { filter: drop-shadow(0 0 4px currentColor); }
 .deck-alert {
   border: 1px solid #f87171; border-radius: 4px;

@@ -95,14 +95,14 @@ suspect leaves the list once its wait has passed by more than one further
 wait, two waits past its own, because the command sent after a timeout
 answers at least one wait later.
 
-When the bus never answers, or a command cannot be written to the stream,
-the Retry connect control, which is shown whenever the page has a board to
-command and enabled only while the connection is refused, asks for the whole
-connect sequence again, clears the suspects, and a late `# bus` answer resumes the sequence
-on its own. The board is expected to hold every enabled sensor as desired
-across a retry and re-enable it; that it does is UNCONFIRMED, the
-specification stating the re-enabling only for a hub reset, so the panel
-keeps its knowledge as the session's best account.
+When the bus never answers, or a command cannot be written to the stream, the
+Retry connect control, which is shown whenever the page has a board to command
+and enabled only while the connection is refused, asks for the whole connect
+sequence again and clears the suspects, and a late `# bus` answer resumes the
+sequence on its own. The board is expected to hold every enabled sensor as
+desired across a retry and re-enable it; that it does is UNCONFIRMED, the
+specification stating the re-enabling only for a hub reset, so the panel keeps
+its knowledge as the session's best account.
 
 The bench reads commands while a `run` is printing, so a queued command goes
 out as soon as no other command is in flight. While any sensor is enabled the
@@ -119,7 +119,7 @@ characters, ending in one line feed (LP-1). An interval or a duration the
 bench's parser would refuse, one above the unsigned 32-bit range, is refused
 on the host and noted in the second status line.
 
-A recording has no board to command. In a replay every command control is
+A recording has no board to command. In a replay every command button is
 disabled, drawn flat with a dashed outline, and its tooltip and the
 command-path line say why.
 
@@ -277,46 +277,47 @@ and nothing is compared across a `# ready` or `# run` boundary, where the hub's
 counters may have reset.
 
 The Calibrate view opens with the place of the guided calibration, whose text
-says it is not yet available and whose Start control is disabled. Below it are the calibration
-procedure of 1000-3927 §3.2 as three numbered columns, one per sensor, which
-stack in a window narrower than 1024 px, then a collapsed section that explains
-what the accuracy means, then the routine switches with Calibrate and Read
-calibration state, the calibration state, and the tare controls. Each column
-shows its sensor's current accuracy (unreliable, low, medium or high, 1000-3927
-§3.1.5) as a chip and as a meter of four labelled segments, lit up to the
-current level in its colour, from red for unreliable through orange and amber
-to green for high; a sensor that is not reporting, or whose latest line is a G
-line, has a grey chip and an unlit meter. The calibration panel on Live shows
-the same meters with the level's name and a control that opens the Calibrate
-view. When every sensor whose switch is on reports high accuracy, a green
-banner under the command-path line, on every view, names them and says that the hub reports
-it. The gyroscope switch starts off, so the line covers the accelerometer and
-the magnetometer until the gyroscope is switched on; with no switch on there is
-no line. The line goes when any of those sensors falls below high or stops
-reporting. A sensor stops reporting when it has no sample in the Sensors
-table's window, which ends at the newest event time of any sensor, so the page
-cannot tell from the window when every sensor stops at once. Event times of
-different sensors are not in order on the wire, so a sensor up to 10 ms ahead
-of that time is skew and stays; a larger step back is read as a clock restart.
-The page does not say that calibration is finished, because the accuracy is the
-hub's current estimate and can fall again. The calibration state gives the last
-`# cal` response decoded per LP-7, with the status and each routine's state,
-and the last command response line as it was received. A `# ready` line clears
-the decoded response, which then reads "no calibration response since the hub
-last became ready", because the hub's calibration settings, the routines
-switched on, do not persist across a reset (1000-3927 §3.1.1). Read calibration
-state fills the response again. The gyroscope switch starts off: gyroscope
-calibration needs the tremor of a hand and can cause drift without it (§3.1.3),
-so a board on a bench should leave it off; this caution stands in amber under
-the switches. The tare controls take the axes, 7 for X, Y and Z or 4 for Z
-alone, and the basis, the rotation vector the tare is taken against: rotation,
-game rotation, geomagnetic rotation, gyro-integrated rotation, ARVR-stabilised
-rotation or ARVR-stabilised game rotation (1000-3625 §6.4.3.1). The tare
-response is shown as received; the layout of its bytes is UNCONFIRMED (LP-7,
-FW-2). Calibrate sends `cal <accel> <gyro> <mag>` from the three switches, of
-which the gyroscope starts off, and also turns the planar-accelerometer and
-on-table routines off (1000-3625 §6.4.6.1); Read calibration state sends
-`calget` and the response is decoded like any `# cal` line.
+says it is not yet available and whose Start control is disabled. Below it are
+the calibration procedure of 1000-3927 §3.2 as three numbered columns, one per
+sensor, which stack in a window narrower than 1024 px, then a collapsed section
+that explains what the accuracy means, then the routine switches with Calibrate
+and Read calibration state, the calibration state, and the tare controls. Each
+column shows its sensor's current accuracy (unreliable, low, medium or high,
+1000-3927 §3.1.5) as a chip and as a meter of four labelled segments, lit up to
+the current level in its colour, from red for unreliable through orange and
+amber to green for high; a sensor that is not reporting, or whose latest line
+is a G line, has a grey chip and an unlit meter. The calibration panel on Live
+shows the same meters with the level's name and a control that opens the
+Calibrate view. When every sensor whose switch is on reports high accuracy, a
+green banner under the command-path line, on every view, names them and says
+that the hub reports it. The gyroscope switch starts off, so the line covers
+the accelerometer and the magnetometer until the gyroscope is switched on; with
+no switch on there is no line. The line goes when any of those sensors falls
+below high or stops reporting. A sensor stops reporting when it has no sample
+in the Sensors table's window, which ends at the newest event time of any
+sensor, so the page cannot tell from the window when every sensor stops at
+once. Event times of different sensors are not in order on the wire, so a
+sensor up to 10 ms ahead of that time is skew and stays; a larger step back is
+read as a clock restart. The page does not say that calibration is finished,
+because the accuracy is the hub's current estimate and can fall again. The
+calibration state gives the last `# cal` response decoded per LP-7, with the
+status and each routine's state, and the last command response line as it was
+received. A `# ready` line clears the decoded response, which then reads "no
+calibration response since the hub last became ready", because the hub's
+calibration settings, the routines switched on, do not persist across a reset
+(1000-3927 §3.1.1). Read calibration state fills the response again. The
+gyroscope switch starts off: gyroscope calibration needs the tremor of a hand
+and can cause drift without it (§3.1.3), so a board on a bench should leave it
+off; this caution stands in amber under the switches. The tare controls take
+the axes, 7 for X, Y and Z or 4 for Z alone, and the basis, the rotation vector
+the tare is taken against: rotation, game rotation, geomagnetic rotation,
+gyro-integrated rotation, ARVR-stabilised rotation or ARVR-stabilised game
+rotation (1000-3625 §6.4.3.1). The tare response is shown as received; the
+layout of its bytes is UNCONFIRMED (LP-7, FW-2). Calibrate sends `cal <accel>
+<gyro> <mag>` from the three switches, of which the gyroscope starts off, and
+also turns the planar-accelerometer and on-table routines off (1000-3625
+§6.4.6.1); Read calibration state sends `calget` and the response is decoded
+like any `# cal` line.
 
 Commands the panels do not offer: `info`, which prints the constants the bench
 harness needs and has no use in a panel, `stat` and `heap`, read-only reports a

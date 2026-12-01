@@ -25,7 +25,7 @@ __all__ = (
 # a unit or a symbol (µ becomes M), so text holding anything else keeps
 # the case it was written in.
 _PLAIN_WORDS = re.compile(r"[A-Za-z]+( [A-Za-z]+)*")
-_OFF_COLOUR = "grey-7"
+_OFF_COLOUR = "grey-6"
 
 
 @dataclass(frozen=True)

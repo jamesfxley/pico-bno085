@@ -95,7 +95,7 @@ CHART_INTERVAL_SECONDS = 0.1
 # The plots' hairlines and labels, in the theme's colours.
 _CHART_LINE = "#1a2430"
 _CHART_GRID = "#111a23"
-_CHART_DIM = "#6b7c8f"
+_CHART_DIM = "#7d8ea1"
 _CHART_INK = "#d7e0ea"
 _CHART_TOOLTIP = "#0b1016"
 
@@ -846,6 +846,7 @@ class Page:
                         on_click=self._retry_clicked,
                     )
                     .props("outline dense size=sm color=warning")
+                    .classes("deck-retry")
                     .mark("retry")
                 )
                 self.retry.disable()
@@ -1170,17 +1171,12 @@ class Page:
         ):
             ui.icon("route", size="lg", color="accent")
             with ui.column().classes("col gap-1"):
-                with ui.row().classes("items-center gap-2"):
-                    ui.label("Guided calibration").classes(
-                        "text-h6 text-weight-regular text-accent",
-                    )
-                    ui.badge("not yet available", color="grey-9").props(
-                        "outline",
-                    ).classes("text-grey-5")
+                ui.label("Guided calibration").classes(
+                    "text-h6 text-weight-regular text-accent",
+                )
                 ui.label(
-                    "A step-by-step walk through the procedure below, one sensor "
-                    "at a time, will take this place. Until then, follow the "
-                    "steps and watch each sensor's accuracy.",
+                    "Guided calibration is not yet available. Follow the steps "
+                    "below and watch each sensor's accuracy.",
                 ).classes("text-body2 text-grey-5")
             ui.button("Start", icon="play_arrow").props(
                 "outline no-caps color=accent",
@@ -1666,6 +1662,8 @@ class Page:
         button = ui.button(text, on_click=handler)
         if not self._board():
             button.disable()
+            with button:
+                ui.tooltip(NO_BOARD)
         return button
 
     def _board(self) -> bool:

@@ -1669,7 +1669,7 @@ async def test_the_stream_lamp_follows_the_stream_and_the_silence(
 
 async def test_the_stream_lamp_is_dark_with_nothing_reporting(user: User) -> None:
     await open_page(user, live_sources(fed(()), FakeCommands()))
-    assert lit(only(user, ui.chip, "stream-lamp")) == ("grey-7", False)
+    assert lit(only(user, ui.chip, "stream-lamp")) == ("grey-6", False)
 
 
 async def test_a_finished_replay_lights_the_stream_lamp_as_information(
@@ -1706,7 +1706,7 @@ async def test_a_replay_has_no_board_on_its_command_lamp(user: User) -> None:
     await open_page(user, replay_sources(fed(())))
     lamp = only(user, ui.chip, "command-lamp")
     assert lamp.text == "no board"
-    assert lit(lamp) == ("grey-7", False)
+    assert lit(lamp) == ("grey-6", False)
 
 
 async def test_the_recording_lamp_lights_while_recording(user: User) -> None:
@@ -1724,7 +1724,7 @@ async def test_the_recording_lamp_lights_while_recording(user: User) -> None:
     )
     page = await open_page(user, sources)
     lamp = only(user, ui.chip, "recording-lamp")
-    assert lit(lamp) == ("grey-7", False)
+    assert lit(lamp) == ("grey-6", False)
     recording.start()
     page.refresh()
     assert lit(lamp) == ("negative", False)
@@ -1773,6 +1773,100 @@ async def test_a_lamp_painted_twice_alike_is_sent_once(
     # A lamp lit as a fault changes colour and fill; the outbox holds an
     # element once per send, keyed by its id (nicegui/outbox.py:63-67).
     assert set(sent) == {"stream-lamp"}
+
+
+async def test_unchanged_text_and_bars_are_sent_once(
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    progress = [0.501]
+    monitor = fed(ROTATION_LINES)
+    replay = ReplaySurface(
+        pause=lambda: None,
+        resume=lambda: None,
+        restart=lambda: None,
+        progress=lambda: progress[0],
+        paused=lambda: False,
+    )
+    sources = Sources(
+        label="replay session.txt",
+        status=lambda: Status(State.ENDED, "", 100, 0),
+        snapshot=monitor.snapshot,
+        history=monitor.history,
+        tick=lambda: None,
+        commands=None,
+        replay=replay,
+        recording=None,
+    )
+    page = await open_page(user, sources)
+    spied: list[ui.element] = [
+        page.euler,
+        page.controller,
+        only(user, ui.linear_progress, "replay-lamp-bar"),
+        only(user, ui.linear_progress, "replay-progress"),
+        *(only(user, ui.label, f"readout-{name}") for name in ("yaw", "pitch", "roll")),
+        *(
+            label
+            for label in every(user, ui.label)
+            if label.text.endswith(" Hz") or label.text.endswith("%")
+        ),
+    ]
+    assert len(spied) > 6
+    sent: list[ui.element] = []
+    for element in spied:
+        monkeypatch.setattr(element, "update", lambda e=element: sent.append(e))
+    page.refresh()
+    # The fraction moves, the whole percent does not.
+    progress[0] = 0.504
+    page.refresh()
+    page.refresh()
+    assert sent == []
+    progress[0] = 0.52
+    page.refresh()
+    assert sent
+    assert all(isinstance(element, ui.linear_progress | ui.label) for element in sent)
+
+
+async def test_the_command_path_text_is_sent_once_while_it_is_unchanged(
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commands = FakeCommands()
+    page = await open_page(user, live_sources(fed(ROTATION_LINES), commands))
+    sent: list[str] = []
+    monkeypatch.setattr(page.controller, "update", lambda: sent.append("text"))
+    page.refresh()
+    page.refresh()
+    assert sent == []
+    commands.phase = Phase.REFUSED
+    page.refresh()
+    assert sent == ["text"]
+
+
+async def test_the_orientation_readout_for_a_screen_reader_stays_hidden(
+    user: User,
+) -> None:
+    page = await open_page(user, replay_sources(fed(ROTATION_LINES)))
+    assert "sr-only" in page.euler.classes
+
+
+async def test_a_control_without_a_board_looks_disabled_and_says_why(
+    user: User,
+) -> None:
+    await open_page(user, replay_sources(replayed()))
+    assert user.client is not None
+    css = user.client.head_html
+    # Quasar alone dims a disabled button to .7, which leaves a solid one
+    # looking live; the theme draws it flat, with no fill.
+    assert "@layer overrides" in css
+    assert ".q-btn.disabled" in css
+    assert "opacity: 1 !important" in css
+    assert "background: transparent !important" in css
+    for marker in ("enable", "disable", "tare", "calibrate", "calget"):
+        (button,) = every(user, ui.button, marker=marker)
+        assert not button.enabled, marker
+        tips = [child for child in button if isinstance(child, ui.tooltip)]
+        assert [tip.text for tip in tips] == [NO_BOARD], marker
 
 
 async def test_a_meter_painted_twice_alike_is_sent_once(
@@ -1906,7 +2000,12 @@ async def test_the_guided_flow_is_a_disabled_placeholder(user: User) -> None:
     start = only(user, ui.button, "guided-start")
     assert inside(start, placeholder)
     assert not start.enabled
-    (marked,) = every(user, ui.badge, content="not yet available")
-    assert inside(marked, placeholder)
+    assert not every(user, ui.badge, content="not yet available")
+    (text,) = every(user, ui.label, content="Guided calibration is not yet available")
+    assert inside(text, placeholder)
+    assert text.text == (
+        "Guided calibration is not yet available. Follow the steps below "
+        "and watch each sensor's accuracy."
+    )
     user.find(kind=ui.button, marker="guided-start").click()
     assert commands.submitted == []

@@ -96,8 +96,9 @@ wait, two waits past its own, because the command sent after a timeout
 answers at least one wait later.
 
 When the bus never answers, or a command cannot be written to the stream,
-the Retry connect control appears; it asks for the whole connect sequence
-again, clears the suspects, and a late `# bus` answer resumes the sequence
+the Retry connect control, which is shown whenever the page has a board to
+command and enabled only while the connection is refused, asks for the whole
+connect sequence again, clears the suspects, and a late `# bus` answer resumes the sequence
 on its own. The board is expected to hold every enabled sensor as desired
 across a retry and re-enable it; that it does is UNCONFIRMED, the
 specification stating the re-enabling only for a hub reset, so the panel
@@ -119,7 +120,8 @@ bench's parser would refuse, one above the unsigned 32-bit range, is refused
 on the host and noted in the second status line.
 
 A recording has no board to command. In a replay every command control is
-disabled and the line under the header says why.
+disabled, drawn flat with a dashed outline, and its tooltip and the
+command-path line say why.
 
 ## The panels
 
@@ -174,8 +176,8 @@ sensor line, or from the moment the first sensor was enabled or the path became
 live. The replies of the bench do not reset it, and nor does a line that
 exactly repeats a sensor's latest event time and sequence number. It states how
 long the sensor data has been absent and asserts no cause. It clears at the
-next sensor line, and a replay never shows it. Below it, the note line gives
-the reason a control refused its input.
+next sensor line, and a replay never shows it. The note line, at the right end
+of the command-path line, gives the reason a control refused its input.
 
 The Sensors view shows a table that lists each sensor that has reported, with
 the state the session commanded, the commanded rate beside the delivered rate,
@@ -274,8 +276,8 @@ The G line's sequence is a placeholder, so it is left out of the gap counts,
 and nothing is compared across a `# ready` or `# run` boundary, where the hub's
 counters may have reset.
 
-The Calibrate view opens with the place of the guided calibration, marked "not
-yet available", whose Start control is disabled. Below it are the calibration
+The Calibrate view opens with the place of the guided calibration, whose text
+says it is not yet available and whose Start control is disabled. Below it are the calibration
 procedure of 1000-3927 §3.2 as three numbered columns, one per sensor, which
 stack in a window narrower than 1024 px, then a collapsed section that explains
 what the accuracy means, then the routine switches with Calibrate and Read
@@ -287,7 +289,7 @@ to green for high; a sensor that is not reporting, or whose latest line is a G
 line, has a grey chip and an unlit meter. The calibration panel on Live shows
 the same meters with the level's name and a control that opens the Calibrate
 view. When every sensor whose switch is on reports high accuracy, a green
-banner under the strip, on every view, names them and says that the hub reports
+banner under the command-path line, on every view, names them and says that the hub reports
 it. The gyroscope switch starts off, so the line covers the accelerometer and
 the magnetometer until the gyroscope is switched on; with no switch on there is
 no line. The line goes when any of those sensors falls below high or stops

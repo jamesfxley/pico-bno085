@@ -15,7 +15,7 @@ from pico_gui.session import State
 
 _PRIMARY = "#5ee7ff"
 _PALETTE = {
-    "secondary": "#6b7c8f",
+    "secondary": "#7d8ea1",
     "accent": "#f472d0",
     "dark": "#0b1016",
     "dark_page": "#06080b",
@@ -26,13 +26,16 @@ _PALETTE = {
 }
 # NiceGUI pads a card and spaces a row or a column by its two variables, so
 # one rule sets the spacing of the whole page. The `deck-` classes are the
-# widgets of `pico_gui._deck`.
+# widgets of `pico_gui._deck`. The rules that beat a Quasar `!important` sit in
+# NiceGUI's `overrides` layer, which an important declaration needs to win.
+# Small text is at least 4.5:1 against its panel
+# (WCAG 2), and a disabled button is flat and dashed, never merely dimmed.
 _CSS = """
 :root {
   --nicegui-default-padding: 1rem;
   --nicegui-default-gap: 0.75rem;
   --deck-line: #1a2430;
-  --deck-dim: #6b7c8f;
+  --deck-dim: #7d8ea1;
   --deck-ink: #d7e0ea;
   --deck-cyan: #5ee7ff;
 }
@@ -112,6 +115,19 @@ body { color: var(--deck-ink); }
 }
 .deck-scope + .deck-scope { border-top: 1px solid var(--deck-line); }
 .deck-rule { background: var(--deck-line); }
+.deck-retry.q-btn { padding: 2px 12px; }
+@layer overrides {
+  .text-grey-6 { color: #8a8a8a !important; }
+  .q-btn.disabled, .q-btn[disabled] {
+    opacity: 1 !important; cursor: not-allowed !important;
+    pointer-events: auto !important; background: transparent !important;
+    color: #8a8a8a !important; box-shadow: none !important;
+    border: 1px dashed #3a4856 !important;
+  }
+  .q-btn.disabled::before, .q-btn[disabled]::before {
+    border-color: transparent !important; box-shadow: none !important;
+  }
+}
 """
 STATE_COLOURS = {
     State.IDLE: "grey",

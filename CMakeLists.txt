@@ -64,16 +64,16 @@ pico_family_propagate_install(PICO_BNO085 PICO_SH2 PICO_LOGGING PICO_UTIL)
 # Declare direct pins before population to resolve the dependency diamond.
 pico_family_dependency(pico_sh2
     REPOSITORY https://github.com/jamesfxley/pico-sh2.git
-    REVISION 1ead5c29413c462f97d81d9d48cb59fcc4a16558)
+    REVISION 15c95493ca7c5b58fb354b0a6a6cb71c151ab271)
 pico_family_dependency(pico_logging
     REPOSITORY https://github.com/jamesfxley/pico-logging.git
-    REVISION 724f4555863d60fb68b1ddff944c0ce89398c16a)
+    REVISION 4fab1e36f1236eb08303f6a40cb7843dcaf9e089)
 
 # All consumers use pico_util::Result. Declare the pin before population.
 # Discarded results produce a compiler diagnostic (pico_util:FR-6).
 pico_family_dependency(pico_util
     REPOSITORY https://github.com/jamesfxley/pico-util.git
-    REVISION 870e68b33012c9052d3336be4ad9abd58d44d4d1)
+    REVISION 27194947f8f85a0867742b20e263ea5b15170eaf)
 
 pico_family_make_available(pico_sh2 pico_logging pico_util)
 

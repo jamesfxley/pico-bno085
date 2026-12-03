@@ -1,27 +1,42 @@
 # SPDX-License-Identifier: MIT
 """The page under NiceGUI's headless user simulation."""
 
+import re
 from collections.abc import Iterable
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 
 import pytest
-from nicegui import ui
+from nicegui import ElementFilter, ui
 from nicegui.testing import User
 
+from pico_gui._bar import STATE_ICONS
 from pico_gui.session import State, Status
 from pico_gui.shell import REFRESH_INTERVAL_SECONDS
+from pico_gui.theme import STATE_COLOURS
 from pico_gui_bno085 import panel
+from pico_gui_bno085._look import (
+    ACCURACY_TONES,
+    AXIS_ALPHAS,
+    MUTED_TONE,
+    NO_READING,
+    euler_readouts,
+    sensor_colour,
+)
 from pico_gui_bno085.commands import DeviceCommand, cal, calget, cfg, off, tare
 from pico_gui_bno085.controller import ControllerState, Phase
 from pico_gui_bno085.monitor import Monitor
+from pico_gui_bno085.orientation import orientation_of
 from pico_gui_bno085.panel import (
+    ACCURACY_NAMES,
     NO_BOARD,
     CommandSurface,
     RecordingSurface,
     ReplaySurface,
     Sources,
+    convention_text,
     missing_rotation_text,
+    motion_options,
     motion_window_text,
     no_motion_text,
     reference_text,
@@ -30,6 +45,8 @@ from pico_gui_bno085.panel import (
 )
 
 DATA = Path(__file__).resolve().parent.parent / "data"
+
+T = TypeVar("T", bound=ui.element)
 
 # One sample of each rotation kind (LP-6), as a board prints them.
 ROTATION_LINES = (
@@ -437,8 +454,7 @@ async def test_the_orientation_panel_renders_and_the_scene_follows_the_maths(
         recording=None,
     )
     page = await open_page(user, sources)
-    await user.should_see("Board orientation")
-    await user.should_see("Euler angles")
+    await user.should_see("Attitude")
     await user.should_see(reference_text(0x05))
     # The scene object carries the rotation matrix of the known sample,
     # written out here: the quaternion (0.24121, -0.03625, 0.03137,
@@ -487,23 +503,34 @@ async def test_switching_the_rotation_source_turns_the_board(user: User) -> None
     assert set(rotation_options()) == {0x05, 0x08, 0x2A}
 
 
-async def test_a_source_without_samples_names_the_sensor_to_enable(user: User) -> None:
+async def test_a_replay_source_without_samples_waits_for_the_recording(
+    user: User,
+) -> None:
     monitor = fed(ROTATION_LINES[:2])
-    sources = Sources(
-        label="replay session.txt",
-        status=lambda: Status(State.ENDED),
-        snapshot=monitor.snapshot,
-        history=monitor.history,
-        tick=lambda: None,
-        commands=None,
-        replay=FakeReplay().surface(),
-        recording=None,
-    )
-    page = await open_page(user, sources)
+    page = await open_page(user, replay_sources(monitor))
     page.rotation_choice.value = 0x2A
     page.refresh()
-    await user.should_see(missing_rotation_text(0x2A))
+    # A replay has no board to command, so nothing asks to enable a sensor.
+    assert page.orientation_state.text == (
+        "no samples of Gyro-integrated rotation vector (0x2A) in the recording so far"
+    )
     await user.should_see("no samples of Gyro-integrated rotation vector (0x2A) yet")
+
+
+async def test_a_board_source_without_samples_names_the_sensor_to_enable(
+    user: User,
+) -> None:
+    commands = FakeCommands()
+    page = await open_page(user, live_sources(fed(ROTATION_LINES[:2]), commands))
+    page.rotation_choice.value = 0x2A
+    page.refresh()
+    assert page.orientation_state.text == missing_rotation_text(0x2A)
+    # A source this session already enabled is only waiting for a sample.
+    commands.enabled = frozenset({0x2A})
+    page.refresh()
+    assert page.orientation_state.text == (
+        "no samples of Gyro-integrated rotation vector (0x2A) yet; it is enabled"
+    )
 
 
 async def test_the_motion_plots_follow_the_fed_samples(user: User) -> None:
@@ -773,30 +800,14 @@ def inside(element: ui.element, container: ui.element) -> bool:
     return False
 
 
-def parent_row(element: ui.element) -> ui.element:
-    """Return the parent of the card around `element`."""
-    card = card_of(element)
-    assert card.parent_slot is not None
-    return card.parent_slot.parent
-
-
-def card_of(element: ui.element) -> ui.card:
-    """Return the card around `element`."""
-    current = element
-    while not isinstance(current, ui.card):
-        assert current.parent_slot is not None
-        current = current.parent_slot.parent
-    return current
-
-
-def column_of(element: ui.element) -> ui.column:
-    """Return the nearest column around `element`, excluding itself."""
-    assert element.parent_slot is not None
-    current = element.parent_slot.parent
-    while not isinstance(current, ui.column):
-        assert current.parent_slot is not None
-        current = current.parent_slot.parent
-    return current
+def shown_in_tree(element: ui.element) -> bool:
+    """Return whether `element` and every element above it is visible."""
+    current: ui.element | None = element
+    while current is not None:
+        if not current.visible:
+            return False
+        current = current.parent_slot.parent if current.parent_slot else None
+    return True
 
 
 def tab_panel_of(user: User, element: ui.element) -> str | None:
@@ -832,127 +843,108 @@ def board_sources(
     )
 
 
-async def test_the_live_views_stay_outside_the_tabs(user: User) -> None:
+async def test_the_strip_and_the_alerts_stay_outside_the_views(user: User) -> None:
     page = await open_page(user, board_sources(replay=True, recording=True))
-    (panels,) = user.find(kind=ui.tab_panels).elements
-    live: list[ui.element] = [
+    (views,) = user.find(kind=ui.tab_panels).elements
+    outside: list[ui.element] = [
         page.controller,
         page.retry,
-        page.rotation_choice,
-        page.euler,
-        *page.motion.values(),
+        only(user, ui.row, "stall-alert"),
+        only(user, ui.row, "high-banner"),
+        only(user, ui.chip, "stream-lamp"),
+        only(user, ui.chip, "command-lamp"),
+        only(user, ui.chip, "recording-lamp"),
+        only(user, ui.linear_progress, "replay-lamp-bar"),
+        *user.find(kind=ui.tab).elements,
     ]
-    for element in live:
-        assert not inside(element, panels)
-    # The board view and the Euler readouts share a row; the plots share
-    # another, one card each.
-    assert parent_row(page.rotation_choice) is parent_row(page.euler)
-    plots = [parent_row(chart) for chart in page.motion.values()]
-    assert plots[0] is plots[1] is plots[2]
-    assert plots[0] is not parent_row(page.euler)
-    # The orientation card keeps room for the fixed-width scene, so its row
-    # wraps rather than overlapping the Euler card.
-    (scene,) = user.find(kind=ui.scene).elements
-    width = card_of(scene).style["min-width"]
-    assert width.startswith(f"calc({scene.props['width']}px + ")
+    for element in outside:
+        assert not inside(element, views)
 
 
-async def test_the_live_column_leads_the_tab_column(user: User) -> None:
-    page = await open_page(user, board_sources(replay=True, recording=True))
-    (panels,) = user.find(kind=ui.tab_panels).elements
-    live = column_of(page.controller)
-    tabs = column_of(panels)
-    assert live.parent_slot is not None
-    assert tabs.parent_slot is not None
-    assert live.parent_slot is tabs.parent_slot
-    children = live.parent_slot.children
-    assert children.index(live) < children.index(tabs)
-    assert {"col-12", "col-md"} <= set(live.classes)
-    assert {"col-12", "col-md-4"} <= set(tabs.classes)
-
-
-async def test_no_tab_repeats_its_name_as_a_heading(user: User) -> None:
+async def test_no_view_repeats_its_name_as_a_heading(user: User) -> None:
     await open_page(user, board_sources(replay=True, recording=True))
-    (panels,) = user.find(kind=ui.tab_panels).elements
-    repeated = {
-        "Sensors",
-        "Health",
-        "Stream health",
-        "Calibration",
-        "Recording",
-        "Replay",
-    }
+    (views,) = user.find(kind=ui.tab_panels).elements
+    repeated = {"Live", "Calibrate", "Sensors", "Health", "Session"}
     texts = [
         label.text
         for label in user.find(kind=ui.label).elements
-        if inside(label, panels)
+        if inside(label, views)
     ]
     assert not repeated.intersection(texts)
-    # A heading that adds to its tab's name stays.
-    assert "Accuracy and calibration" in texts
 
 
-async def test_each_control_group_sits_in_its_own_tab(user: User) -> None:
+async def test_each_control_group_sits_in_its_own_view(user: User) -> None:
     page = await open_page(user, board_sources(replay=True, recording=True))
-    assert tab_names(user) == [
-        "sensors",
-        "health",
-        "calibration",
-        "recording",
-        "replay",
-    ]
+    assert tab_names(user) == ["live", "calibrate", "sensors", "health", "session"]
     expected: dict[str, list[ui.element]] = {
-        "sensors": [page.sensors, page.enable, page.disable],
+        "live": [
+            page.rotation_choice,
+            page.euler,
+            page.orientation_state,
+            *user.find(kind=ui.scene).elements,
+            *page.motion.values(),
+        ],
+        "calibrate": [
+            page.tare,
+            page.calibrate,
+            page.calget,
+            page.calibration,
+            page.response,
+            page.accel,
+            page.gyro,
+            page.mag,
+            only(user, ui.column, "guided"),
+        ],
+        "sensors": [page.sensors, page.sensor_choice, page.enable, page.disable],
         "health": [page.health],
-        "calibration": [page.tare, page.calibrate, page.calget, page.calibration],
-        "recording": [page.record_start, page.record_stop],
-        "replay": [page.hold, page.restart, page.progress],
+        "session": [page.record_start, page.record_stop, page.hold, page.restart],
     }
     for name, elements in expected.items():
         for element in elements:
             assert tab_panel_of(user, element) == name
 
 
-async def test_the_recording_and_replay_tabs_need_their_sources(user: User) -> None:
-    await open_page(user, board_sources(replay=False, recording=False))
-    assert tab_names(user) == ["sensors", "health", "calibration"]
-
-
-async def test_only_the_recording_tab_needs_a_recording(user: User) -> None:
-    await open_page(user, board_sources(replay=False, recording=True))
-    assert tab_names(user) == ["sensors", "health", "calibration", "recording"]
-
-
-async def test_only_the_replay_tab_needs_a_replay(user: User) -> None:
-    await open_page(user, board_sources(replay=True, recording=False))
-    assert tab_names(user) == ["sensors", "health", "calibration", "replay"]
+@pytest.mark.parametrize(
+    ("replay", "recording", "views"),
+    [
+        (False, False, ["live", "calibrate", "sensors", "health"]),
+        (False, True, ["live", "calibrate", "sensors", "health", "session"]),
+        (True, False, ["live", "calibrate", "sensors", "health", "session"]),
+    ],
+)
+async def test_the_session_view_needs_a_replay_or_a_recording(
+    user: User,
+    replay: bool,
+    recording: bool,
+    views: list[str],
+) -> None:
+    await open_page(user, board_sources(replay=replay, recording=recording))
+    assert tab_names(user) == views
 
 
 @pytest.mark.parametrize(
-    ("board", "replay", "recording", "first"),
+    ("board", "replay", "recording"),
     [
-        (True, False, False, "sensors"),
-        (True, False, True, "recording"),
-        (True, True, False, "replay"),
-        (True, True, True, "replay"),
-        (False, True, False, "replay"),
-        (False, True, True, "replay"),
+        (True, False, False),
+        (True, False, True),
+        (True, True, True),
+        (False, True, False),
+        (False, True, True),
     ],
 )
-async def test_the_first_tab_shows_the_session_progress(
+async def test_the_page_opens_on_the_live_view(
     user: User,
     board: bool,
     replay: bool,
     recording: bool,
-    first: str,
 ) -> None:
     sources = board_sources(replay=replay, recording=recording, board=board)
     await open_page(user, sources)
-    (panels,) = user.find(kind=ui.tab_panels).elements
-    assert panels.value == first
+    (views,) = user.find(kind=ui.tab_panels).elements
+    assert views.value == "live"
 
 
-async def test_selecting_a_tab_reaches_its_controls(user: User) -> None:
+async def test_selecting_a_view_reaches_its_controls(user: User) -> None:
     commands = FakeCommands()
     monitor = replayed()
     sources = Sources(
@@ -966,16 +958,74 @@ async def test_selecting_a_tab_reaches_its_controls(user: User) -> None:
         recording=None,
     )
     page = await open_page(user, sources)
-    (panels,) = user.find(kind=ui.tab_panels).elements
-    user.find(kind=ui.tab, marker="tab-calibration").click()
-    assert panels.value == "calibration"
+    (views,) = user.find(kind=ui.tab_panels).elements
+    user.find(kind=ui.tab, marker="tab-calibrate").click()
+    assert views.value == "calibrate"
     user.find(kind=ui.button, marker="tare").click()
     assert commands.submitted == [tare(0x7, 0)]
     user.find(kind=ui.tab, marker="tab-sensors").click()
-    assert panels.value == "sensors"
+    assert views.value == "sensors"
     page.sensor_choice.value = 0x05
     user.find(kind=ui.button, marker="enable").click()
     assert commands.submitted[-1] == cfg(0x05, 10_000)
+
+
+async def test_the_live_accuracy_leads_into_the_calibrate_view(user: User) -> None:
+    await open_page(user, replay_sources(replayed()))
+    (views,) = user.find(kind=ui.tab_panels).elements
+    button = only(user, ui.button, "open-calibrate")
+    assert tab_panel_of(user, button) == "live"
+    user.find(kind=ui.button, marker="open-calibrate").click()
+    assert views.value == "calibrate"
+
+
+async def test_an_empty_board_view_leads_into_the_sensors_view(user: User) -> None:
+    commands = FakeCommands()
+    commands.enabled = frozenset()
+    await open_page(user, live_sources(fed(()), commands))
+    (views,) = user.find(kind=ui.tab_panels).elements
+    user.find(kind=ui.button, marker="open-sensors").click()
+    assert views.value == "sensors"
+
+
+async def test_a_replay_offers_no_way_to_the_sensors_from_the_board_view(
+    user: User,
+) -> None:
+    await open_page(user, replay_sources(fed(())))
+    assert every(user, ui.button, marker="open-sensors") == []
+
+
+def every(
+    user: User,
+    kind: type[T],
+    *,
+    marker: str | None = None,
+    content: str | None = None,
+) -> list[T]:
+    """Return the elements of `kind` that match, hidden ones included.
+
+    `user.find` sees only visible elements, and a hidden banner is one of
+    the states under test.
+    """
+    assert user.client is not None
+    with user.client:
+        return list(
+            ElementFilter(kind=kind, marker=marker, content=content, local_scope=False),
+        )
+
+
+def only(user: User, kind: type[T], marker: str) -> T:
+    """Return the one element of `kind` that carries `marker`."""
+    (element,) = every(user, kind, marker=marker)
+    return element
+
+
+def accuracy_texts(user: User) -> list[str]:
+    """Return the accelerometer, gyroscope and magnetometer accuracy chips."""
+    return [
+        only(user, ui.chip, f"accuracy-{name}").text
+        for name in ("accelerometer", "gyroscope", "magnetometer")
+    ]
 
 
 def replay_sources(monitor: Monitor) -> Sources:
@@ -1003,9 +1053,7 @@ async def test_the_calibration_tab_gives_the_procedure_and_the_accuracy(
     await user.should_see("stationary surface for about 2 to 3 s")
     await user.should_see("180 degrees and back on each of roll, pitch and yaw")
     await user.should_see("it can fall again")
-    await user.should_see(
-        "accuracy: accelerometer medium; gyroscope unreliable; magnetometer unreliable",
-    )
+    assert accuracy_texts(user) == ["medium", "unreliable", "unreliable"]
 
 
 async def test_a_sensor_out_of_the_window_reads_not_reporting_after_a_replay(
@@ -1013,10 +1061,7 @@ async def test_a_sensor_out_of_the_window_reads_not_reporting_after_a_replay(
 ) -> None:
     # At the end of the recording only sensor 5 is in the window.
     await open_page(user, replay_sources(replayed()))
-    await user.should_see(
-        "accuracy: accelerometer not reporting; gyroscope not reporting; "
-        "magnetometer not reporting",
-    )
+    assert accuracy_texts(user) == ["not reporting"] * 3
 
 
 async def test_the_calibration_accuracy_says_when_a_sensor_is_not_reporting(
@@ -1024,10 +1069,7 @@ async def test_the_calibration_accuracy_says_when_a_sensor_is_not_reporting(
 ) -> None:
     monitor = fed(("Q,5,0,1000000,3,0.24121,-0.03625,0.03137,-0.96930,3.14160",))
     await open_page(user, replay_sources(monitor))
-    await user.should_see(
-        "accuracy: accelerometer not reporting; gyroscope not reporting; "
-        "magnetometer not reporting",
-    )
+    assert accuracy_texts(user) == ["not reporting"] * 3
 
 
 async def test_a_hub_restart_clears_the_calibration_state_on_the_page(
@@ -1162,8 +1204,7 @@ async def test_the_high_line_goes_when_a_sensor_stops_reporting(
             fields[3] = str(time_us)
             monitor.on_line(",".join(fields), 0.0)
     await user.should_not_see(HIGH_LINE)
-    await user.should_see("gyroscope not reporting")
-    await user.should_see("accelerometer high")
+    assert accuracy_texts(user) == ["high", "not reporting", "high"]
 
 
 async def test_the_high_line_ignores_a_g_line_as_the_latest_sample(
@@ -1337,3 +1378,687 @@ async def test_a_replay_never_shows_the_silence_warning(user: User) -> None:
     clock.now += 600.0
     page.refresh()
     await user.should_not_see(SILENCE)
+
+
+@pytest.mark.parametrize("level", range(len(ACCURACY_NAMES)))
+async def test_each_accuracy_level_has_its_chip_colour(user: User, level: int) -> None:
+    await open_page(user, replay_sources(calibrated((level, level, level))))
+    tone = ACCURACY_TONES[level]
+    for name in ("accelerometer", "gyroscope", "magnetometer"):
+        chip = only(user, ui.chip, f"accuracy-{name}")
+        assert chip.text == ACCURACY_NAMES[level]
+        assert chip.props["color"] == tone.colour
+        assert chip.props["text-color"] == tone.text_colour
+
+
+async def test_a_sensor_without_an_accuracy_has_a_muted_chip(user: User) -> None:
+    # The gyroscope is out of the window and the magnetometer's latest line
+    # is a G line, whose accuracy is a placeholder.
+    monitor = fed(
+        (
+            "V,1,0,1000,3,0.50000,-0.80000,9.70000",
+            "G,3,0,1000,3,0.99884,-0.03918,-0.02765,0.00110,0.00879,-0.00293,-0.00488",
+        ),
+    )
+    await open_page(user, replay_sources(monitor))
+    assert accuracy_texts(user) == ["high", "not reporting", "not reported"]
+    for name in ("gyroscope", "magnetometer"):
+        chip = only(user, ui.chip, f"accuracy-{name}")
+        assert chip.props["color"] == MUTED_TONE.colour
+    accel = only(user, ui.chip, "accuracy-accelerometer")
+    assert accel.props["color"] == ACCURACY_TONES[3].colour
+
+
+async def test_a_chip_follows_its_sensor_to_a_new_level(user: User) -> None:
+    monitor = calibrated((1, 0, 0))
+    page = await open_page(user, replay_sources(monitor))
+    chip = only(user, ui.chip, "accuracy-accelerometer")
+    assert chip.props["color"] == ACCURACY_TONES[1].colour
+    monitor.on_line("V,1,1,2000,2,0.50000,-0.80000,9.70000", 0.0)
+    page.refresh()
+    assert chip.text == "medium"
+    assert chip.props["color"] == ACCURACY_TONES[2].colour
+
+
+@pytest.mark.parametrize("state", list(State))
+async def test_the_connection_state_is_a_coloured_chip(
+    user: User,
+    state: State,
+) -> None:
+    sources = replay_sources(Monitor())
+    sources = Sources(
+        label=sources.label,
+        status=lambda: Status(state, "stream lost", 3, 2),
+        snapshot=sources.snapshot,
+        history=sources.history,
+        tick=sources.tick,
+        commands=None,
+        replay=None,
+        recording=None,
+    )
+    await open_page(user, sources)
+    chip = only(user, ui.chip, "connection-state")
+    assert chip.text == state.value
+    assert chip.props["color"] == STATE_COLOURS[state]
+    assert chip.props["icon"] == STATE_ICONS[state]
+    await user.should_see("stream lost · 3 lines, 2 too long and dropped")
+
+
+async def test_the_header_names_the_instrument_and_the_source(user: User) -> None:
+    await open_page(user, replay_sources(Monitor()))
+    (heading,) = every(user, ui.label, content="BNO085")
+    assert heading.text == "BNO085"
+    assert heading.props["role"] == "heading"
+    (source,) = every(user, ui.label, content="replay session.txt")
+    assert source.text == "replay session.txt"
+
+
+async def test_the_success_banner_holds_the_high_line(user: User) -> None:
+    page = await open_page(user, replay_sources(calibrated((3, 0, 3))))
+    banner = only(user, ui.row, "high-banner")
+    assert banner.visible
+    (line,) = every(user, ui.label, content=HIGH_LINE)
+    assert inside(line, banner)
+    page.mag.value = False
+    page.accel.value = False
+    page.refresh()
+    assert not banner.visible
+
+
+async def test_the_success_banner_is_hidden_below_high(user: User) -> None:
+    await open_page(user, replay_sources(calibrated((3, 0, 2))))
+    assert not only(user, ui.row, "high-banner").visible
+
+
+async def test_the_silence_warning_is_an_alert(user: User) -> None:
+    monitor = fed(STALL_LINES)
+    clock = FakeClock()
+    page = await open_page(user, live_sources(monitor, FakeCommands()), clock)
+    alert = only(user, ui.row, "stall-alert")
+    assert not alert.visible
+    clock.now += 5.0
+    page.refresh()
+    assert alert.visible
+    assert inside(page.stall, alert)
+    assert page.stall.text == "No sensor data for 5 s"
+    monitor.on_line("V,1,1,2000,3,0.50000,-0.80000,9.70000", 0.0)
+    page.refresh()
+    assert not alert.visible
+
+
+async def test_the_explanations_sit_in_a_tooltip_or_an_expansion(
+    user: User,
+) -> None:
+    page = await open_page(user, replay_sources(fed(ROTATION_LINES)))
+    convention = only(user, ui.tooltip, "euler-convention")
+    assert inside(page.convention, convention)
+    assert page.convention.text == convention_text(0x05)
+    frame = only(user, ui.tooltip, "reference-frame")
+    assert inside(page.reference, frame)
+    assert inside(page.unconfirmed, frame)
+    assert page.reference.text == reference_text(0x05)
+    assert "may show the inverse orientation" in page.unconfirmed.text
+    note = only(user, ui.expansion, "accuracy-note")
+    assert not note.value
+    (fall,) = every(user, ui.label, content="it can fall again")
+    assert inside(fall, note)
+    levels = only(user, ui.tooltip, "accuracy-levels")
+    (cited,) = every(user, ui.label, content="1000-3927 §3.1.5")
+    assert inside(cited, levels)
+    page.rotation_choice.value = 0x08
+    page.refresh()
+    assert page.convention.text == convention_text(0x08)
+    assert page.reference.text == reference_text(0x08)
+
+
+def readouts(user: User) -> list[str]:
+    """Return the yaw, pitch and roll readouts."""
+    return [
+        only(user, ui.label, f"readout-{name}").text
+        for name in ("yaw", "pitch", "roll")
+    ]
+
+
+async def test_the_euler_angles_are_three_readouts(user: User) -> None:
+    page = await open_page(user, replay_sources(fed(ROTATION_LINES)))
+    assert readouts(user) == ["-151.93", "-3.16", "-4.50"]
+    assert page.euler.text == "yaw -151.93°, pitch -3.16°, roll -4.50°"
+    await user.should_see("from Rotation vector (0x05)")
+    page.rotation_choice.value = 0x2A
+    page.refresh()
+    await user.should_see("from Gyro-integrated rotation vector (0x2A)")
+    game = orientation_of((0.99884, -0.03918, -0.02765, 0.00110))
+    assert readouts(user) == list(euler_readouts(game))
+
+
+async def test_the_readouts_show_dashes_without_a_sample(user: User) -> None:
+    monitor = fed(())
+    page = await open_page(user, replay_sources(monitor))
+    assert readouts(user) == [NO_READING] * 3
+    empty = only(user, ui.column, "orientation-empty")
+    assert empty.visible
+    assert inside(page.orientation_state, empty)
+    # A sample of the selected source hides the empty state.
+    monitor.on_line(ROTATION_LINES[1], 0.0)
+    page.refresh()
+    assert not empty.visible
+
+
+async def test_an_empty_plot_says_what_to_do_next(user: User) -> None:
+    monitor = fed(("V,1,0,1000000,2,0.10000,-0.20000,9.80000",))
+    commands = FakeCommands()
+    commands.enabled = frozenset({0x02})
+    await open_page(user, live_sources(monitor, commands))
+    hints = {
+        sensor: only(user, ui.label, f"plot-hint-{sensor:02x}")
+        for sensor in (0x01, 0x02, 0x03)
+    }
+    assert not hints[0x01].visible
+    # The gyroscope is enabled and only waiting, so its hint does not ask
+    # for it again; the magnetometer is not enabled.
+    assert hints[0x02].visible
+    assert hints[0x02].text == "Enabled; no sample has arrived yet."
+    assert hints[0x03].visible
+    assert hints[0x03].text == "Enable this sensor in the Sensors view."
+
+
+async def test_a_replay_tells_no_one_to_enable_a_sensor(user: User) -> None:
+    page = await open_page(user, replay_sources(fed(())))
+    await user.should_see(
+        "The recording has printed no sample of this sensor so far.",
+    )
+    hints = [
+        page.orientation_state.text,
+        *(label.text for label in every(user, ui.label, content="recording")),
+        page.sensors.props["no-data-label"],
+        page.health.props["no-data-label"],
+    ]
+    for hint in hints:
+        assert "nable" not in hint, hint
+
+
+async def test_an_empty_table_says_what_to_do_next(user: User) -> None:
+    page = await open_page(user, live_sources(fed(()), FakeCommands()))
+    for table in (page.sensors, page.health):
+        assert table.props["no-data-label"] == (
+            "No sensor has reported yet. Enable a sensor in the Sensors view."
+        )
+
+
+async def test_the_recording_state_is_a_chip(user: User) -> None:
+    recording = FakeRecording()
+    sources = Sources(
+        label="replay session.txt",
+        status=lambda: Status(State.ENDED),
+        snapshot=Monitor().snapshot,
+        history=Monitor().history,
+        tick=lambda: None,
+        commands=None,
+        replay=None,
+        recording=recording.surface(),
+    )
+    page = await open_page(user, sources)
+    chip = only(user, ui.chip, "recording-chip")
+    assert chip.text == "idle"
+    assert chip.props["color"] == MUTED_TONE.colour
+    recording.start()
+    page.refresh()
+    assert chip.text == "recording"
+    assert chip.props["color"] == "negative"
+
+
+async def test_the_replay_progress_is_a_bar(user: User) -> None:
+    replay = FakeReplay()
+    sources = Sources(
+        label="replay session.txt",
+        status=lambda: Status(State.ENDED),
+        snapshot=Monitor().snapshot,
+        history=Monitor().history,
+        tick=lambda: None,
+        commands=None,
+        replay=replay.surface(),
+        recording=None,
+    )
+    page = await open_page(user, sources)
+    bar = only(user, ui.linear_progress, "replay-progress")
+    assert bar.value == 0.5
+    assert page.hold.props["icon"] == "pause"
+    user.find(kind=ui.button, marker="hold").click()
+    page.refresh()
+    assert page.hold.props["icon"] == "play_arrow"
+
+
+def lit(chip: ui.chip) -> tuple[str, bool]:
+    """Return a lamp's colour and whether a fault fills it."""
+    return (str(chip.props["color"]), "outline" not in chip.props)
+
+
+@pytest.mark.parametrize(
+    ("state", "colour", "filled"),
+    [
+        (State.IDLE, "grey", False),
+        (State.CONNECTED, "positive", False),
+        (State.ENDED, "info", False),
+        (State.FAILED, "negative", True),
+    ],
+)
+async def test_the_link_lamp_lights_for_each_connection_state(
+    user: User,
+    state: State,
+    colour: str,
+    filled: bool,
+) -> None:
+    monitor = Monitor()
+    sources = Sources(
+        label="replay session.txt",
+        status=lambda: Status(state),
+        snapshot=monitor.snapshot,
+        history=monitor.history,
+        tick=lambda: None,
+        commands=None,
+        replay=None,
+        recording=None,
+    )
+    await open_page(user, sources)
+    assert lit(only(user, ui.chip, "connection-state")) == (colour, filled)
+
+
+async def test_the_stream_lamp_follows_the_stream_and_the_silence(
+    user: User,
+) -> None:
+    monitor = fed(STALL_LINES)
+    clock = FakeClock()
+    page = await open_page(user, live_sources(monitor, FakeCommands()), clock)
+    stream = only(user, ui.chip, "stream-lamp")
+    assert lit(stream) == ("positive", False)
+    clock.now += 5.0
+    page.refresh()
+    assert lit(stream) == ("negative", True)
+    monitor.on_line("V,1,1,2000,3,0.50000,-0.80000,9.70000", 0.0)
+    page.refresh()
+    assert lit(stream) == ("positive", False)
+
+
+async def test_the_stream_lamp_is_dark_with_nothing_reporting(user: User) -> None:
+    await open_page(user, live_sources(fed(()), FakeCommands()))
+    assert lit(only(user, ui.chip, "stream-lamp")) == ("grey-6", False)
+
+
+async def test_a_finished_replay_lights_the_stream_lamp_as_information(
+    user: User,
+) -> None:
+    await open_page(user, replay_sources(fed(STALL_LINES)))
+    assert lit(only(user, ui.chip, "stream-lamp")) == ("info", False)
+
+
+@pytest.mark.parametrize(
+    ("phase", "text", "colour", "filled"),
+    [
+        (Phase.CONNECTING, "connecting", "warning", False),
+        (Phase.LIVE, "commands", "positive", False),
+        (Phase.REFUSED, "refused", "negative", True),
+    ],
+)
+async def test_the_command_lamp_lights_for_each_phase(
+    user: User,
+    phase: Phase,
+    text: str,
+    colour: str,
+    filled: bool,
+) -> None:
+    commands = FakeCommands()
+    commands.phase = phase
+    await open_page(user, live_sources(fed(()), commands))
+    lamp = only(user, ui.chip, "command-lamp")
+    assert lamp.text == text
+    assert lit(lamp) == (colour, filled)
+
+
+async def test_a_replay_has_no_board_on_its_command_lamp(user: User) -> None:
+    await open_page(user, replay_sources(fed(())))
+    lamp = only(user, ui.chip, "command-lamp")
+    assert lamp.text == "no board"
+    assert lit(lamp) == ("grey-6", False)
+
+
+async def test_the_recording_lamp_lights_while_recording(user: User) -> None:
+    recording = FakeRecording()
+    sources = board_sources(replay=False, recording=False)
+    sources = Sources(
+        label=sources.label,
+        status=sources.status,
+        snapshot=sources.snapshot,
+        history=sources.history,
+        tick=sources.tick,
+        commands=sources.commands,
+        replay=None,
+        recording=recording.surface(),
+    )
+    page = await open_page(user, sources)
+    lamp = only(user, ui.chip, "recording-lamp")
+    assert lit(lamp) == ("grey-6", False)
+    recording.start()
+    page.refresh()
+    assert lit(lamp) == ("negative", False)
+
+
+async def test_the_replay_lamp_shows_the_share_read_and_a_hold(user: User) -> None:
+    replay = FakeReplay()
+    sources = replay_sources(Monitor())
+    sources = Sources(
+        label=sources.label,
+        status=sources.status,
+        snapshot=sources.snapshot,
+        history=sources.history,
+        tick=sources.tick,
+        commands=None,
+        replay=replay.surface(),
+        recording=None,
+    )
+    page = await open_page(user, sources)
+    assert only(user, ui.linear_progress, "replay-lamp-bar").value == 0.5
+    await user.should_see("50%")
+    replay.pause()
+    page.refresh()
+    await user.should_see("50% held")
+
+
+async def test_a_lamp_painted_twice_alike_is_sent_once(
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monitor = fed(STALL_LINES)
+    clock = FakeClock()
+    page = await open_page(user, live_sources(monitor, FakeCommands()), clock)
+    sent: list[str] = []
+    for marker in ("stream-lamp", "command-lamp", "connection-state"):
+        chip = only(user, ui.chip, marker)
+        monkeypatch.setattr(chip, "update", lambda m=marker: sent.append(m))
+    for name in ("x", "y", "z"):
+        readout = only(user, ui.label, f"vector-01-{name}")
+        monkeypatch.setattr(readout, "update", lambda n=name: sent.append(n))
+    page.refresh()
+    page.refresh()
+    assert sent == []
+    clock.now += 5.0
+    page.refresh()
+    # A lamp lit as a fault changes colour and fill; the outbox holds an
+    # element once per send, keyed by its id (nicegui/outbox.py:63-67).
+    assert set(sent) == {"stream-lamp"}
+
+
+async def test_unchanged_text_and_bars_are_sent_once(
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    progress = [0.501]
+    monitor = fed(ROTATION_LINES)
+    replay = ReplaySurface(
+        pause=lambda: None,
+        resume=lambda: None,
+        restart=lambda: None,
+        progress=lambda: progress[0],
+        paused=lambda: False,
+    )
+    sources = Sources(
+        label="replay session.txt",
+        status=lambda: Status(State.ENDED, "", 100, 0),
+        snapshot=monitor.snapshot,
+        history=monitor.history,
+        tick=lambda: None,
+        commands=None,
+        replay=replay,
+        recording=None,
+    )
+    page = await open_page(user, sources)
+    spied: list[ui.element] = [
+        page.euler,
+        page.controller,
+        only(user, ui.linear_progress, "replay-lamp-bar"),
+        only(user, ui.linear_progress, "replay-progress"),
+        *(only(user, ui.label, f"readout-{name}") for name in ("yaw", "pitch", "roll")),
+        *(
+            label
+            for label in every(user, ui.label)
+            if label.text.endswith(" Hz") or label.text.endswith("%")
+        ),
+    ]
+    assert len(spied) > 6
+    sent: list[ui.element] = []
+    for element in spied:
+        monkeypatch.setattr(element, "update", lambda e=element: sent.append(e))
+    page.refresh()
+    # The fraction moves, the whole percent does not.
+    progress[0] = 0.504
+    page.refresh()
+    page.refresh()
+    assert sent == []
+    progress[0] = 0.52
+    page.refresh()
+    assert sent
+    assert all(isinstance(element, ui.linear_progress | ui.label) for element in sent)
+
+
+async def test_the_command_path_text_is_sent_once_while_it_is_unchanged(
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commands = FakeCommands()
+    page = await open_page(user, live_sources(fed(ROTATION_LINES), commands))
+    sent: list[str] = []
+    monkeypatch.setattr(page.controller, "update", lambda: sent.append("text"))
+    page.refresh()
+    page.refresh()
+    assert sent == []
+    commands.phase = Phase.REFUSED
+    page.refresh()
+    assert sent == ["text"]
+
+
+async def test_the_orientation_readout_for_a_screen_reader_stays_hidden(
+    user: User,
+) -> None:
+    page = await open_page(user, replay_sources(fed(ROTATION_LINES)))
+    assert "sr-only" in page.euler.classes
+
+
+def overrides_layer(user: User) -> str:
+    """Return the body of the theme's `@layer overrides` block."""
+    assert user.client is not None
+    css = user.client.head_html
+    opening = "@layer overrides {"
+    start = css.index(opening) + len(opening)
+    depth = 1
+    for index in range(start, len(css)):
+        depth += {"{": 1, "}": -1}.get(css[index], 0)
+        if depth == 0:
+            return css[start:index]
+    pytest.fail("the overrides layer is not closed")
+
+
+def contrast(foreground: str, background: str) -> float:
+    """Return the WCAG 2 contrast ratio of two `#rrggbb` colours."""
+
+    def luminance(colour: str) -> float:
+        channels = [int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [
+            c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+            for c in channels
+        ]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    light, dark = sorted((luminance(foreground), luminance(background)))[::-1]
+    return (light + 0.05) / (dark + 0.05)
+
+
+# The lighter end of a panel's gradient, the darkest small text sits on.
+PANEL = "#0b1016"
+
+
+async def test_small_text_colours_reach_four_and_a_half_to_one(user: User) -> None:
+    await open_page(user, replay_sources(replayed()))
+    assert user.client is not None
+    dim = re.search(r"--deck-dim: (#[0-9a-f]{6});", user.client.head_html)
+    assert dim is not None
+    grey = re.search(
+        r"\.text-grey-6 \{ color: (#[0-9a-f]{6}) !important; \}",
+        overrides_layer(user),
+    )
+    assert grey is not None
+    options = motion_options(0x01, None)
+    axes = [
+        cast("dict[str, dict[str, str]]", options[name]) for name in ("xAxis", "yAxis")
+    ]
+    labels = [axis["axisLabel"]["color"] for axis in axes]
+    for colour in (dim[1], grey[1], *labels):
+        assert contrast(colour, PANEL) >= 4.5, colour
+
+
+async def test_a_control_without_a_board_looks_disabled_and_says_why(
+    user: User,
+) -> None:
+    await open_page(user, replay_sources(replayed()))
+    layer = overrides_layer(user)
+    # Quasar alone dims a disabled button to .7, which leaves a solid one
+    # looking live; the theme draws it flat, with no fill and a dashed edge.
+    # Outside the layer an important rule loses to Quasar's.
+    assert ".q-btn.disabled, .q-btn[disabled] {" in layer
+    for declaration in (
+        "opacity: 1 !important",
+        "background: transparent !important",
+        "border: 1px dashed #3a4856 !important",
+        "cursor: not-allowed !important",
+    ):
+        assert declaration in layer, declaration
+    for marker in ("enable", "disable", "tare", "calibrate", "calget"):
+        (button,) = every(user, ui.button, marker=marker)
+        assert not button.enabled, marker
+        tips = [child for child in button if isinstance(child, ui.tooltip)]
+        assert [tip.text for tip in tips] == [NO_BOARD], marker
+
+
+async def test_a_meter_painted_twice_alike_is_sent_once(
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monitor = calibrated((1, 0, 0))
+    page = await open_page(user, replay_sources(monitor))
+    word = only(user, ui.label, "live-accuracy-accelerometer")
+    sent: list[str] = []
+    monkeypatch.setattr(word, "update", lambda: sent.append("word"))
+    page.refresh()
+    page.refresh()
+    assert sent == []
+    monitor.on_line("V,1,1,2000,2,0.50000,-0.80000,9.70000", 0.0)
+    page.refresh()
+    # The text and the colour change in one refresh; NiceGUI sends each.
+    assert sent
+    assert set(sent) == {"word"}
+
+
+def segment_colours(meter: list[ui.element]) -> list[str]:
+    """Return the colour class of each segment of a meter, or "unlit"."""
+    colours = []
+    for segment in meter:
+        lit_class = [name for name in segment.classes if name.startswith("bg-")]
+        colours.append(lit_class[0][3:] if lit_class else "unlit")
+    return colours
+
+
+def meters(user: User, name: str) -> list[list[ui.element]]:
+    """Return the Live and the Calibrate meter of one calibrated sensor."""
+    return [
+        list(only(user, ui.row, f"{view}-meter-{name}")) for view in ("live", "step")
+    ]
+
+
+@pytest.mark.parametrize("level", range(len(ACCURACY_NAMES)))
+async def test_each_accuracy_meter_lights_up_to_its_level(
+    user: User,
+    level: int,
+) -> None:
+    await open_page(user, replay_sources(calibrated((level, level, level))))
+    expected = [
+        ACCURACY_TONES[level].colour if index <= level else "unlit"
+        for index in range(len(ACCURACY_NAMES))
+    ]
+    for name in ("accelerometer", "gyroscope", "magnetometer"):
+        for meter in meters(user, name):
+            assert segment_colours(meter) == expected
+        word = only(user, ui.label, f"live-accuracy-{name}")
+        assert word.text == ACCURACY_NAMES[level]
+        assert f"text-{ACCURACY_TONES[level].colour}" in word.classes
+
+
+async def test_a_sensor_without_an_accuracy_has_an_unlit_meter(user: User) -> None:
+    await open_page(user, replay_sources(fed(())))
+    for meter in meters(user, "gyroscope"):
+        assert segment_colours(meter) == ["unlit"] * len(ACCURACY_NAMES)
+    assert only(user, ui.label, "live-accuracy-gyroscope").text == "not reporting"
+
+
+async def test_each_plotted_sensor_keeps_its_colour(user: User) -> None:
+    monitor = fed(
+        (
+            "V,1,0,1000,2,0.50000,-0.80000,9.70000",
+            "V,2,0,1000,2,0.00000,0.00000,0.00000",
+            "V,3,0,1000,2,-26.00000,-39.00000,-50.00000",
+        ),
+    )
+    page = await open_page(user, replay_sources(monitor))
+    for sensor in (0x01, 0x02, 0x03):
+        colour = sensor_colour(sensor)
+        series = cast(
+            "list[dict[str, dict[str, str]]]",
+            page.motion[sensor].options["series"],
+        )
+        assert [entry["lineStyle"]["color"] for entry in series] == [
+            f"{colour}{alpha}" for alpha in AXIS_ALPHAS
+        ]
+        # The stream row and the calibration step carry the same colour.
+        row = only(user, ui.row, f"stream-{sensor:02x}")
+        assert any(child.style.get("background") == colour for child in row)
+    dots = [
+        element
+        for element in every(user, ui.element)
+        if "deck-dot" in element.classes and shown_in_tree(element)
+    ]
+    for sensor in (0x01, 0x02, 0x03):
+        # The Live accuracy, the stream, the plot and the step. The guided
+        # summary has one too, and is hidden until the flow reaches it.
+        holding = [
+            dot for dot in dots if dot.style.get("background") == sensor_colour(sensor)
+        ]
+        assert len(holding) == 4
+
+
+async def test_the_stream_lists_each_reporting_sensor_with_its_rate(
+    user: User,
+) -> None:
+    await open_page(user, replay_sources(fed(STALL_LINES)))
+    for sensor in (0x01, 0x02, 0x03):
+        assert only(user, ui.row, f"stream-{sensor:02x}").visible
+    assert not only(user, ui.row, "stream-05").visible
+    await user.should_not_see("No sensor has reported yet.")
+
+
+async def test_the_stream_says_so_when_nothing_reports(user: User) -> None:
+    await open_page(user, live_sources(fed(()), FakeCommands()))
+    await user.should_see(
+        "No sensor has reported yet. Enable a sensor in the Sensors view.",
+    )
+
+
+async def test_the_values_beside_a_plot_follow_its_latest_sample(
+    user: User,
+) -> None:
+    monitor = fed(("V,1,0,1000,2,0.10000,-0.20000,9.80000",))
+    page = await open_page(user, replay_sources(monitor))
+    values = [only(user, ui.label, f"vector-01-{axis}").text for axis in "xyz"]
+    assert values == ["+0.10", "-0.20", "+9.80"]
+    gyro = [only(user, ui.label, f"vector-02-{axis}").text for axis in "xyz"]
+    assert gyro == [NO_READING] * 3
+    monitor.on_line("V,1,1,2000,2,1.50000,0.00000,-3.25000", 0.0)
+    page.refresh()
+    values = [only(user, ui.label, f"vector-01-{axis}").text for axis in "xyz"]
+    assert values == ["+1.50", "+0.00", "-3.25"]

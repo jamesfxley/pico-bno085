@@ -3,7 +3,9 @@
 
 from nicegui import ui
 
-from pico_gui.session import Status
+from pico_gui._bar import STATE_ICONS, counts_text, detail_text
+from pico_gui._deck import LampState, lamp, paint_lamp
+from pico_gui.session import State, Status
 from pico_gui.theme import STATE_COLOURS
 
 REFRESH_HZ = 30
@@ -23,31 +25,61 @@ def describe(status: Status) -> str:
     text = status.state.value
     if status.detail:
         text += f": {status.detail}"
-    text += f" ({status.lines} lines"
-    if status.dropped:
-        text += f", {status.dropped} too long and dropped"
-    return text + ")"
+    return f"{text} ({counts_text(status)})"
 
 
 class ConnectionBar:
-    """A header bar naming the data source and the connection state."""
+    """The page header: the instrument, the data source and the link lamp.
 
-    def __init__(self, source: str) -> None:
-        with ui.header().classes("items-center"):
-            ui.label(source).classes("text-lg")
+    `title` names the instrument as the heading and `source` sits under it
+    as secondary text; without a title the source is the heading. The link
+    lamp reads the connection state, lit in its state colour and filled on
+    a failure; the failure detail and the line counts sit beside it.
+    """
+
+    def __init__(self, source: str, *, title: str = "") -> None:
+        with ui.header(bordered=True).classes(
+            "deck-header items-center no-wrap q-px-md q-py-sm",
+        ):
+            ui.icon("sensors", size="sm", color="primary")
+            with ui.column().classes("gap-0"):
+                heading = title or source
+                ui.label(heading).classes(
+                    "text-subtitle1 text-weight-bold deck-num",
+                ).props('role=heading aria-level="1"').style(
+                    "letter-spacing: .08em; line-height: 1.2",
+                )
+                if title:
+                    ui.label(source).classes("text-caption text-grey-5").style(
+                        "line-height: 1.2",
+                    )
             ui.space()
-            self._badge = ui.badge("idle")
+            self._detail = ui.label().classes("text-caption text-grey-6 deck-num")
+            self._chip = lamp(
+                State.IDLE.value,
+                STATE_ICONS[State.IDLE],
+                "connection-state",
+            )
+            paint_lamp(self._chip, LampState(STATE_COLOURS[State.IDLE]))
 
     def update(self, status: Status) -> None:
-        self._badge.set_text(describe(status))
-        self._badge.props(f"color={STATE_COLOURS[status.state]}")
+        self._chip.set_text(status.state.value)
+        self._chip.set_icon(STATE_ICONS[status.state])
+        paint_lamp(
+            self._chip,
+            LampState(
+                STATE_COLOURS[status.state],
+                alarm=status.state is State.FAILED,
+            ),
+        )
+        self._detail.set_text(detail_text(status))
 
 
 class StatusLine:
-    """One line of text below the content."""
+    """One line of secondary text."""
 
     def __init__(self) -> None:
-        self._label = ui.label().classes("text-sm text-grey")
+        self._label = ui.label().classes("text-caption text-grey-5")
 
     def update(self, text: str) -> None:
         self._label.set_text(text)

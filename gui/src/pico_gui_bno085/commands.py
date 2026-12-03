@@ -70,6 +70,7 @@ __all__ = (
     "connect_payload",
     "off",
     "run",
+    "savedcd",
     "tare",
 )
 
@@ -192,3 +193,12 @@ def cal(accel: bool, gyro: bool, mag: bool) -> DeviceCommand:
 def calget() -> DeviceCommand:
     """Build `calget`, which reads the calibration routine state."""
     return DeviceCommand(line="calget", success="# ok", needs_ready=True)
+
+
+def savedcd() -> DeviceCommand:
+    """Build `savedcd`, which saves dynamic calibration data to flash.
+
+    The hub answers with a Save DCD response (1000-3625 §6.4.5), which the
+    bench prints as `# dcd status=<r0>` (LP-7).
+    """
+    return DeviceCommand(line="savedcd", success="# ok", needs_ready=True)

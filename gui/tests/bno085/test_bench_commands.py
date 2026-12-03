@@ -12,6 +12,7 @@ from pico_gui_bno085.commands import (
     connect_payload,
     off,
     run,
+    savedcd,
     tare,
 )
 
@@ -105,6 +106,15 @@ def test_cal_builds_the_three_routine_switches() -> None:
 def test_calget_needs_a_ready_session() -> None:
     assert calget().line == "calget"
     assert calget().needs_ready
+
+
+def test_savedcd_needs_a_ready_session_and_takes_no_argument() -> None:
+    command = savedcd()
+    assert command.line == "savedcd"
+    assert command.success == "# ok"
+    assert command.needs_ready
+    assert command.sensor is None
+    assert not command.run
 
 
 def test_every_sensor_of_the_lp8_table_has_a_maximum_rate() -> None:

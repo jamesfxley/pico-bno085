@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Installed-package consumer. Every symbol must arrive through the package,
-// including transitive pico-sh2, pico-logging and pico-util dependencies.
+// including transitive pico-sh2, pico-logging and emb-util dependencies.
 #include <cstdint>
 #include <cstdio>
 

@@ -8,9 +8,9 @@
 #include <cstdint>
 #include <span>
 
+#include "emb_util/result/callback.hpp"
 #include "pico_sh2/sh2/hal_transport.hpp"
 #include "pico_sh2/util/result.hpp"
-#include "pico_util/result/callback.hpp"
 
 namespace pico_bno085::testing {
 
@@ -35,7 +35,7 @@ struct TraceRecord {
 };
 
 /// Transfer sink, called inside service(). Records are borrowed for the call.
-using TraceSink = pico_util::Callback<void(const TraceRecord&)>;
+using TraceSink = emb_util::Callback<void(const TraceRecord&)>;
 
 /// Wraps another transport and reports every transfer to a sink.
 class TracingTransport final : public pico_sh2::IHalTransport {

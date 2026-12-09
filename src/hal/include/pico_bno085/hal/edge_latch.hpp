@@ -8,7 +8,7 @@
 #include <atomic>
 #include <cstdint>
 
-#include "pico_util/publish/published.hpp"
+#include "emb_util/publish/published.hpp"
 
 namespace pico_bno085::hal {
 
@@ -104,15 +104,15 @@ class EdgeLatch {
     /// its writer, so waiting for publication terminates.
     /// The opposite preemption direction needs the opposite strategy.
     /// A host test cannot tell them apart.
-    pico_util::Published<
+    emb_util::Published<
         std::uint64_t,
-        pico_util::PublishStrategy::SEQLOCK_WRITER_NOT_PREEMPTIBLE>
+        emb_util::PublishStrategy::SEQLOCK_WRITER_NOT_PREEMPTIBLE>
         timestamp_;
 
     /// The unserviced span's first edge, published by the handler to mainline.
-    pico_util::Published<
+    emb_util::Published<
         std::uint64_t,
-        pico_util::PublishStrategy::SEQLOCK_WRITER_NOT_PREEMPTIBLE>
+        emb_util::PublishStrategy::SEQLOCK_WRITER_NOT_PREEMPTIBLE>
         pending_since_;
 
     /// The consumable flag is separate from timestamp publication.

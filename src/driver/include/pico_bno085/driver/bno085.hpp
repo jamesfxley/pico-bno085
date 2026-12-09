@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <span>
 
+#include "emb_util/containers/flat_map.hpp"
+#include "emb_util/result/result.hpp"
 #include "pico_sh2/reports/decoders.hpp"
 #include "pico_sh2/reports/sensor_id.hpp"
 #include "pico_sh2/sh2/feature.hpp"
@@ -19,8 +21,6 @@
 #include "pico_sh2/sh2/startup_phase.hpp"
 #include "pico_sh2/shtp/channels.hpp"
 #include "pico_sh2/util/result.hpp"
-#include "pico_util/containers/flat_map.hpp"
-#include "pico_util/result/result.hpp"
 
 namespace pico_bno085 {
 
@@ -52,7 +52,7 @@ enum class Error : std::uint8_t {
 /// A value or driver error, without exceptions or heap allocation.
 /// Discarding a result fails compilation under the required warning flags.
 template <typename T>
-using Result = pico_util::Result<T, Error>;
+using Result = emb_util::Result<T, Error>;
 
 /// Map a protocol error to a driver error.
 constexpr Error from_sh2(pico_sh2::Sh2Error error) {
@@ -430,8 +430,8 @@ class Bno085 {
     };
 
     /// The desired-sensor table type.
-    using DesiredMap = pico_util::FlatMap<pico_sh2::reports::SensorId, Desired,
-                                          MAX_ENABLED_SENSORS>;
+    using DesiredMap = emb_util::FlatMap<pico_sh2::reports::SensorId, Desired,
+                                         MAX_ENABLED_SENSORS>;
 
     DesiredMap desired_;
 

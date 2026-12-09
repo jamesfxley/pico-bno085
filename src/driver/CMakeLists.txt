@@ -29,7 +29,7 @@ target_link_libraries(pico_bno085_driver
     PUBLIC
         pico_sh2::core
         pico_logging::core
-        pico_util::core
+        emb_util::core
     PRIVATE
         pico_bno085_strict)
 

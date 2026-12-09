@@ -58,7 +58,7 @@ tested without flashing a board. Each module has its own directory and target
   fragments and sequence gaps (HR-6).
 - `EdgeLatch` passes HINTN timestamps from interrupt to `service()` context.
   A 64-bit timestamp spans two 32-bit stores on the M33, so
-  `pico_util::Published` uses `SEQLOCK_WRITER_NOT_PREEMPTIBLE`. The interrupt
+  `emb_util::Published` uses `SEQLOCK_WRITER_NOT_PREEMPTIBLE`. The interrupt
   writer completes before the mainline reader resumes, so the reader's wait
   terminates. The consumable flag and fallback count belong to the latch (AR-2).
 - `detail::strap_plan` orders NRST, PS1, PS0, BOOTN and I2C-only SA0 writes.
@@ -144,7 +144,7 @@ sinks retain the façade's address, and interrupt dispatch retains the latch's.
 
 No driver allocation occurs after `begin()`. The desired table and the session
 use the same profile capacity, so the driver cannot desire more sensors than
-the session holds. `pico_util::HeapWatermark` measures growth from a baseline
+the session holds. `emb_util::HeapWatermark` measures growth from a baseline
 armed after session construction. The `b-heap` case checks that growth.
 Example drivers use static storage to keep fixed session buffers off the
 4 KiB core-0 stack and include them in static footprint measurements.

@@ -59,23 +59,23 @@ house_cxx_declare_install_option(PICO_BNO085)
 
 # Linked dependencies must also be exported. Set installation options before
 # fetching so dependency defaults cannot win.
-pico_family_propagate_install(PICO_BNO085 PICO_SH2 PICO_LOGGING PICO_UTIL)
+pico_family_propagate_install(PICO_BNO085 PICO_SH2 PICO_LOGGING EMB_UTIL)
 
 # Declare direct pins before population to resolve the dependency diamond.
 pico_family_dependency(pico_sh2
     REPOSITORY https://github.com/jamesfxley/pico-sh2.git
-    REVISION 15c95493ca7c5b58fb354b0a6a6cb71c151ab271)
+    REVISION 527a48d567a7fc58f5f907af065a6f723a7bf62f)
 pico_family_dependency(pico_logging
     REPOSITORY https://github.com/jamesfxley/pico-logging.git
-    REVISION 4fab1e36f1236eb08303f6a40cb7843dcaf9e089)
+    REVISION 4d5fea8b0a42ed544523aca4c5a69b89493f7934)
 
-# All consumers use pico_util::Result. Declare the pin before population.
-# Discarded results produce a compiler diagnostic (pico_util:FR-6).
-pico_family_dependency(pico_util
-    REPOSITORY https://github.com/jamesfxley/pico-util.git
-    REVISION 27194947f8f85a0867742b20e263ea5b15170eaf)
+# All consumers use emb_util::Result. Declare the pin before population.
+# Discarded results produce a compiler diagnostic (emb_util:FR-6).
+pico_family_dependency(emb_util
+    REPOSITORY https://github.com/jamesfxley/emb-util.git
+    REVISION 196bd9863c59d186e8c004070183df3ba548b642)
 
-pico_family_make_available(pico_sh2 pico_logging pico_util)
+pico_family_make_available(pico_sh2 pico_logging emb_util)
 
 add_subdirectory(src)
 
@@ -114,6 +114,6 @@ if(PICO_BNO085_ENABLE_INSTALL)
         CONFIG_SNIPPET "${PICO_BNO085_SDK_CONFIG}"
         NAMESPACE pico_bno085
         TARGETS ${PICO_BNO085_EXPORT_TARGETS}
-        DEPENDS pico_sh2 pico_logging pico_util
+        DEPENDS pico_sh2 pico_logging emb_util
     )
 endif()

@@ -16,7 +16,7 @@ target_link_libraries(pico_bno085_bench PRIVATE
     pico_bno085_strict
     pico_bno085::core
     pico_logging::core
-    pico_util::core
+    emb_util::core
     pico_bno085::testing
     pico_stdlib
 )

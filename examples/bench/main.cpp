@@ -12,6 +12,7 @@
 #include <string_view>
 
 #include "bench_protocol.hpp"
+#include "emb_util/heap/heap_watermark.hpp"
 #include "pico_bno085/driver/bno085.hpp"
 #include "pico_bno085/hal/i2c_hal_transport.hpp"
 #include "pico_bno085/hal/spi_hal_transport.hpp"
@@ -24,7 +25,6 @@
 #include "pico_sh2/sh2/hal_transport.hpp"
 #include "pico_sh2/sh2/session.hpp"
 #include "pico_sh2/util/result.hpp"
-#include "pico_util/heap/heap_watermark.hpp"
 
 namespace {
 
@@ -100,7 +100,7 @@ struct Run {
 Run g_run;
 
 // Post-init heap growth (AR-1), armed once the session is constructed.
-pico_util::HeapWatermark g_heap;
+emb_util::HeapWatermark g_heap;
 
 // Static storage keeps session buffers off the 4 KiB core-0 stack and
 // includes them in footprint measurements.

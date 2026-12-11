@@ -5,7 +5,7 @@ include(cmake/pico_family_bootstrap.cmake)
 # pico-logging's lock-free atomics require RP2350 exclusive access (AR-5).
 pico_family_bootstrap(PICO_BNO085 PLATFORM rp2350)
 
-project(pico_bno085 VERSION 0.1.1 LANGUAGES C CXX ASM)
+project(pico_bno085 VERSION 0.2.0 LANGUAGES C CXX ASM)
 
 house_cxx_common_settings(${PICO_BNO085_BUILD_FIRMWARE})
 pico_family_init_sdk(${PICO_BNO085_BUILD_FIRMWARE})
@@ -64,10 +64,10 @@ pico_family_propagate_install(PICO_BNO085 PICO_SH2 PICO_LOGGING EMB_UTIL)
 # Declare direct pins before population to resolve the dependency diamond.
 pico_family_dependency(pico_sh2
     REPOSITORY https://github.com/jamesfxley/pico-sh2.git
-    REVISION 527a48d567a7fc58f5f907af065a6f723a7bf62f)
+    REVISION 53b97ec16fe9db270dc890d34d5d08c74c18339a)
 pico_family_dependency(pico_logging
     REPOSITORY https://github.com/jamesfxley/pico-logging.git
-    REVISION 4d5fea8b0a42ed544523aca4c5a69b89493f7934)
+    REVISION 19cd71de9a07ed4262ec4a686ecc522ffeb7be95)
 
 # All consumers use emb_util::Result. Declare the pin before population.
 # Discarded results produce a compiler diagnostic (emb_util:FR-6).

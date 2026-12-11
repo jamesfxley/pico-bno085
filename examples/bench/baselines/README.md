@@ -45,11 +45,13 @@ concerns Game Rotation Vector. Within one run, `b-rv400` precedes `b-girv`.
 |---|---|---|---|
 | `pico2-v0.1-default.json` | default | 2026-11-03 22:24 | pico-bno085 0.1.1, `272549a`; hash not recorded |
 | `pico2-v0.1-large.json` | large | 2026-11-03 23:27 | pico-bno085 0.1.1, `272549a`; bench image SHA-256 `7887a3f690653be8fc6b68158449f7a713f7c4c594e2843190c42ca53add57e1` |
+| `pico2-v0.2-default.json` | default | 2026-12-11 14:37 | pico-bno085 0.2.0, `ac4e602`; bench image SHA-256 `090d3c844ed6b8ce9d1a5ddfc2810e40f7a25c2619c4cb0862544dc23afc8c21` |
+| `pico2-v0.2-large.json` | large | 2026-12-11 15:40 | pico-bno085 0.2.0, `ac4e602`; bench image SHA-256 `fbb75f1b3c2a56f101a346dcfe796e6ea7eaedce1e5e1e4d0cf7b7aa4e701ca2` |
 
-Both runs used a Pico 2 W with a BNO085, wired per the usage guide. The
+Every run used a Pico 2 W with a BNO085, wired per the usage guide. The
 session bus was SPI. Firmware used `CMAKE_BUILD_TYPE` Release, `PICO_PLATFORM`
 rp2350-arm-s, Pico SDK 2.3.0, arm-none-eabi-gcc 14.2.1; started from a fresh
 flash of the bench image; all twelve cases, `b-soak` for 3600 s. Every case
-passed on both profiles. In `b-i2c100` sensor 0x01 delivered 126.9 Hz at the
-100 Hz requested on both profiles; the gate passes it, and the cause is not
+passed in every run. In `b-i2c100` sensor 0x01 delivered 126.9 Hz at the
+100 Hz requested in every run; the gate passes it, and the cause is not
 established.

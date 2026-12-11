@@ -20,7 +20,7 @@ static_assert(Profile::MAX_CARGO_LEN == 384,
 #endif
 
 static_assert(pico_bno085::VERSION_MAJOR == 0 &&
-              pico_bno085::VERSION_MINOR == 1);
+              pico_bno085::VERSION_MINOR == 2);
 
 int main() {
     std::printf("pico_bno085 %d.%d.%d\n", pico_bno085::VERSION_MAJOR,

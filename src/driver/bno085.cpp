@@ -180,12 +180,14 @@ Result<void> Bno085::tare_now(const TareOptions& options) {
     std::array<std::uint8_t, 3> params{
         0, static_cast<std::uint8_t>(options.axes),
         static_cast<std::uint8_t>(options.basis)};
-    return from_sh2(session_.send_command(pico_sh2::command::TARE, params));
+    return from_sh2(session_.send_command_without_response(
+        pico_sh2::command::TARE, params));
 }
 
 Result<void> Bno085::persist_tare() {
     std::array<std::uint8_t, 1> params{1};
-    return from_sh2(session_.send_command(pico_sh2::command::TARE, params));
+    return from_sh2(session_.send_command_without_response(
+        pico_sh2::command::TARE, params));
 }
 
 Result<void> Bno085::save_dcd() {

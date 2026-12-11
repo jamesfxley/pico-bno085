@@ -496,29 +496,35 @@ bytes the firmware prints. The SH-2 manual is 1000-3625 and the datasheet
   writes the digits with integer arithmetic, so the result does
   not depend on a `printf` float implementation, and the host test and the
   firmware print the same bytes.
-- **LP-7 — Command responses.** A command accepted by `tare`, `tarepersist`,
-  `cal`, `calget` or `savedcd` starts a wait for the hub's response to its SH-2
-  command: Tare for `tare` and `tarepersist`, ME calibration for `cal` and
-  `calget`, Save DCD for `savedcd`. The first response to that command ends the
-  wait and prints as one line. A response to any other command, including the
-  Initialize response after each reset, prints nothing, so output with no such
-  command in flight is unchanged. `pdcd` has no response (1000-3625 §6.4.7)
-  and starts no wait.
+- **LP-7 — Command responses.** A command accepted by `cal`, `calget` or
+  `savedcd` starts a wait for the hub's response to its SH-2 command: ME
+  calibration for `cal` and `calget`, Save DCD for `savedcd`. The first response
+  to that command ends the wait and prints as one line. A response to any other
+  command, including the Initialize response after each reset, prints nothing,
+  so output with no such command in flight is unchanged. `tare`, `tarepersist`
+  and `pdcd` start no wait. 1000-3625 §6.4.3 names a response to the Tare
+  command but gives no layout for it, and on the bench the hub sends none to
+  Tare Now: the tare takes effect and no report of ID 0xF1 with command 0x03
+  arrives within the session's command timeout. Persist Tare uses the same command
+  and is taken as responseless too; that is UNCONFIRMED on device (FW-2),
+  because it writes the hub's flash and the bench does not send it. `pdcd` has
+  no response (§6.4.7).
 
-  At most one wait exists, and a newly accepted command replaces it, `pdcd`
-  included, which leaves none. A wait ends with nothing printed when the
-  session's command timeout expires (the `command_timeouts` count in `# stats`
-  rises), when the hub restarts its session (the `hub_resets` count in `# stats`
-  rises), when `bus` selects a bus, when `reset` or `cleardcd` is accepted by
-  the driver or `boot` runs, and when a command is refused with any error but
-  `busy`, `reset` and `cleardcd` included. A refusal with `busy` leaves the wait
-  of the command still in flight. The bench cannot tell an unsolicited response
-  from a solicited one, because pico-sh2 clears the unsolicited flag before it
-  delivers the response; the only unsolicited response known is Initialize,
-  which no wait is for. The driver does not give the bench the sequence number
-  of the request it sent, so the bench matches a response on its command alone.
-  After a timeout, a late response to the old command can therefore print as the
-  answer to a command of the same kind sent since. The lines are:
+  At most one wait exists, and a newly accepted command replaces it; `tare`,
+  `tarepersist` and `pdcd` start none, so accepting one leaves none. A wait ends
+  with nothing printed when the session's command timeout expires (the
+  `command_timeouts` count in `# stats` rises), when the hub restarts its
+  session (the `hub_resets` count in `# stats` rises), when `bus` selects a bus,
+  when `reset` or `cleardcd` is accepted by the driver or `boot` runs, and when
+  a command is refused with any error but `busy`, `reset` and `cleardcd`
+  included. A refusal with `busy` leaves the wait of the command still in
+  flight. The bench cannot tell an unsolicited response from a solicited one,
+  because pico-sh2 clears the unsolicited flag before it delivers the response;
+  the only unsolicited response known is Initialize, which no wait is for. The
+  driver does not give the bench the sequence number of the request it sent, so
+  the bench matches a response on its command alone. After a timeout, a late
+  response to the old command can therefore print as the answer to a command of
+  the same kind sent since. The lines are:
 
   | Response | Line |
   |---|---|
@@ -526,14 +532,13 @@ bytes the firmware prints. The SH-2 manual is 1000-3625 and the datasheet
   | ME calibration | `# cal status=<r0> accel=<r1> gyro=<r2> mag=<r3> planar=<r4> table=<r5>`, status 0 for success and each routine 1 for on (§6.4.6.3) |
   | Any other | `# resp cmd=<hex> seq=<n> rseq=<n> r=<r0..r10>`: the command in two hex digits, the request's sequence number, the response's sequence number within its group, and the eleven result bytes as twenty-two hex digits, first byte first |
 
-  A tare response is printed in the last form. The manual defines the tare
-  command and names a response, but gives no layout for it (§6.4.3), so the
-  meaning of its bytes is UNCONFIRMED (FW-2). The get-calibration reply is
-  decoded with the layout of §6.4.6.3, which the manual gives for the configure
-  command's response; that the get command answers with the same layout is
-  UNCONFIRMED (FW-2). A command the hub never answers prints no line; the
-  session's command timeout then frees the command slot and adds to
-  `command_timeouts` in `# stats`.
+  No command the bench sends now awaits a response without its own form, so the
+  last form is the fallback for an awaited command added later. The
+  get-calibration reply is decoded with the layout of §6.4.6.3, which the
+  manual gives for the configure command's response; that the get command
+  answers with the same layout is UNCONFIRMED (FW-2). A command that starts a
+  wait and is never answered prints no line; the session's command timeout then
+  frees the command slot and adds to `command_timeouts` in `# stats`.
 - **LP-8 — Bandwidth.** With payload on, every sensor the bench can enable
   that prints a payload line, enabled at its maximum rate, prints at most
   381140 bytes a second, under half of the full-speed bulk ceiling of 1216000
@@ -605,5 +610,5 @@ bytes the firmware prints. The SH-2 manual is 1000-3625 and the datasheet
 | LP-4 | `BenchProtocol.PayloadOffPrintsTheLegacyLineForEveryKindAndHeader`; `b-rate`, `b-ts` (device) | For every sample kind, sensor, time and accuracy, `format_event` with payload off equals a reconstruction of the original `printf("E,%u,%u,%llu,%u\n", ...)`, written in the test with `std::to_string`. The test shows the formatter and the reconstruction agree; it does not run the original firmware, so that the image prints the same bytes on a board is pending (device) |
 | LP-5 | `BenchProtocol.PayloadOffPrintsTheLegacyLineForEveryKindAndHeader`, `PayloadOnKeepsELinesForKindsWithoutAPayloadLine`, `TheKindOfSampleSelectsTheLine`, `PayloadIsOffAtPowerUp`; `tests/bench/test_payload.py` | With payload off every event prints the E line of the reconstruction in LP-4; with it on a kind without a payload line still prints its E line, and the kind, not the sensor ID, selects the tag; payload is off at power-up; the harness turns payload off at session start |
 | LP-6 | `BenchProtocol.RotationVectorLineIsQuaternionThenAccuracy`, `GameRotationLineHasNoAccuracyField`, `VectorLineIsXyz`, `UncalibratedLineIsValueThenBias`, `GyroIntegratedLineIsQuaternionThenAngularVelocity`, `FixedNumbersHaveFiveDigitsAndRoundToNearest`, `FixedFormattingMatchesTheDoubleReferenceAtEdges`, `FixedFormattingMatchesTheDoubleReferenceForRandomBits`, `ANegativeValueThatRoundsToZeroCarriesNoSign`, `ANonFiniteValueIsNan`; payload lines on hardware (device, pending) | Each line has the fields, order and number format stated; the frame and rotation-direction statements are not tested and the on-device print is a device run, not yet made |
-| LP-7 | `BenchProtocol.SaveDcdResponseReportsItsStatus`, `MeCalibrationResponseReportsEachRoutine`, `OtherResponsesPrintTheirRawResults`, `EachRequestAwaitsTheResponseOfItsCommand`, `NothingIsAwaitedAtPowerUp`, `OnlyTheAwaitedResponseIsTakenAndOnlyOnce`, `ATimeoutEndsTheWait`, `AHubResetEndsTheWait`, `ARefusalEndsTheWaitExceptBusy`, `AnAcceptedRestartEndsTheWaitAndARefusedOneFollowsTheRule`, `ACommandWithNoResponseEndsAnEarlierWait`, `AClearEndsTheWait`; review of `handle_calibration_command`, `handle_restart`, `select_bus` and the main loop in `examples/bench/main.cpp`; command responses on hardware (device, pending) | Each response prints as the line stated; each request waits for the response of its command, nothing is awaited at power-up, a response is taken once and only if awaited, and a timeout, a hub reset, a refusal other than `busy`, an accepted restart, a command with no response and a clear end the wait; that `reset`, `cleardcd`, `boot` and `bus` call the clear and that the main loop passes the session's timeout and hub-reset counts is review, and the hub's responses are a device run, not yet made |
+| LP-7 | `BenchProtocol.SaveDcdResponseReportsItsStatus`, `MeCalibrationResponseReportsEachRoutine`, `OtherResponsesPrintTheirRawResults`, `EachRequestAwaitsTheResponseOfItsCommand`, `NothingIsAwaitedAtPowerUp`, `OnlyTheAwaitedResponseIsTakenAndOnlyOnce`, `ATimeoutEndsTheWait`, `AHubResetEndsTheWait`, `ARefusalEndsTheWaitExceptBusy`, `AnAcceptedRestartEndsTheWaitAndARefusedOneFollowsTheRule`, `ACommandWithNoResponseEndsAnEarlierWait`, `AClearEndsTheWait`; review of `handle_calibration_command`, `handle_restart`, `select_bus` and the main loop in `examples/bench/main.cpp`; command responses on hardware (device, pending) | Each response prints as the line stated; each request the hub answers waits for the response of its command, `tare`, `tarepersist` and `pdcd` wait for none, nothing is awaited at power-up, a response is taken once and only if awaited, and a timeout, a hub reset, a refusal other than `busy`, an accepted restart, a command with no response and a clear end the wait; that `reset`, `cleardcd`, `boot` and `bus` call the clear and that the main loop passes the session's timeout and hub-reset counts is review; that the hub sends no response to Tare Now is a bench observation with no committed case (FW-2), and its other responses are a device run, not yet made |
 | LP-8 | `BenchProtocol.WorstEnabledSetFitsHalfTheFullSpeedBulkCeiling` | The longest line of each of thirteen sensors, at the rates of LP-8, totals 381140 bytes a second, at most half of 1216000; the rates of the uncalibrated gyroscope and magnetometer are UNCONFIRMED; sustained USB throughput on the board is not tested |

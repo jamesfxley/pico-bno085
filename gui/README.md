@@ -311,9 +311,9 @@ so a board on a bench should leave it off; this caution stands in amber under
 the switches. The tare controls take the axes, 7 for X, Y and Z or 4 for Z
 alone, and the basis, the rotation vector the tare is taken against: rotation,
 game rotation, geomagnetic rotation, gyro-integrated rotation, ARVR-stabilised
-rotation or ARVR-stabilised game rotation (1000-3625 §6.4.3.1). The tare
-response is shown as received; the layout of its bytes is UNCONFIRMED (LP-7,
-FW-2). Calibrate sends `cal <accel> <gyro> <mag>` from the three switches, of
+rotation or ARVR-stabilised game rotation (1000-3625 §6.4.3.1). The hub
+sends no response to a tare (LP-7), so the bench's `# ok` is the only reply.
+Calibrate sends `cal <accel> <gyro> <mag>` from the three switches, of
 which the gyroscope starts off, and also turns the planar-accelerometer and
 on-table routines off (1000-3625 §6.4.6.1); Read calibration state sends
 `calget` and the response is decoded like any `# cal` line.

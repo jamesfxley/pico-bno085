@@ -340,10 +340,14 @@ class Bno085 {
         session_.set_command_sink(sink);
     }
 
-    /// Tare the reference frame now (1000-3625 §6.4.3.1, subcommand 0).
+    /// Tare the reference frame now (1000-3625 §6.4.3.1, subcommand 0). The
+    /// hub sends no response (LP-7), so the command never becomes outstanding
+    /// and blocks no other command.
     Result<void> tare_now(const TareOptions& options);
 
-    /// Persist the current tare to FRS (Tare, subcommand 1).
+    /// Persist the current tare to FRS (Tare, subcommand 1). Like tare_now(),
+    /// it never becomes outstanding; that the hub sends no response is
+    /// UNCONFIRMED on device (FW-2).
     Result<void> persist_tare();
 
     /// Save dynamic calibration data to FRS (1000-3625 §6.4.5; 1000-3927 §3.4).

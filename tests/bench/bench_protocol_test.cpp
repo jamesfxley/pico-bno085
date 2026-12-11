@@ -339,12 +339,12 @@ TEST(BenchProtocol, MeCalibrationResponseReportsEachRoutine) {
 
 TEST(BenchProtocol, OtherResponsesPrintTheirRawResults) {
     CommandResponse response;
-    response.command = pico_sh2::command::TARE;
+    response.command = pico_sh2::command::INITIALIZE;
     response.command_sequence = 12;
     response.response_sequence = 1;
     response.results = {0x00, 0xAB, 0xFF, 0x01, 0, 0, 0, 0, 0, 0, 0x7E};
     EXPECT_EQ(response_line(response),
-              "# resp cmd=03 seq=12 rseq=1 r=00abff010000000000007e\n");
+              "# resp cmd=04 seq=12 rseq=1 r=00abff010000000000007e\n");
 }
 
 TEST(BenchProtocol, FlagArgumentsAreZeroOrOneAlone) {
@@ -621,15 +621,14 @@ TEST(BenchProtocol, ARefusalReachesTheCaller) {
 
 TEST(BenchProtocol, EachRequestAwaitsTheResponseOfItsCommand) {
     using pico_bno085::bench::response_command;
-    EXPECT_EQ(response_command(RequestKind::TARE), pico_sh2::command::TARE);
-    EXPECT_EQ(response_command(RequestKind::TARE_PERSIST),
-              pico_sh2::command::TARE);
     EXPECT_EQ(response_command(RequestKind::CALIBRATE),
               pico_sh2::command::ME_CALIBRATION);
     EXPECT_EQ(response_command(RequestKind::CALIBRATION_GET),
               pico_sh2::command::ME_CALIBRATION);
     EXPECT_EQ(response_command(RequestKind::SAVE_DCD),
               pico_sh2::command::SAVE_DCD);
+    EXPECT_EQ(response_command(RequestKind::TARE), 0);
+    EXPECT_EQ(response_command(RequestKind::TARE_PERSIST), 0);
     EXPECT_EQ(response_command(RequestKind::PERIODIC_DCD), 0);
 }
 
@@ -650,7 +649,7 @@ TEST(BenchProtocol, OnlyTheAwaitedResponseIsTakenAndOnlyOnce) {
     pico_bno085::bench::AwaitedResponse awaited;
     awaited.expect(pico_sh2::command::SAVE_DCD);
     EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::INITIALIZE)));
-    EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::TARE)));
+    EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::ME_CALIBRATION)));
     EXPECT_TRUE(awaited.take(response_to(pico_sh2::command::SAVE_DCD)));
     EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::SAVE_DCD)));
 }
@@ -658,20 +657,20 @@ TEST(BenchProtocol, OnlyTheAwaitedResponseIsTakenAndOnlyOnce) {
 TEST(BenchProtocol, ATimeoutEndsTheWait) {
     pico_bno085::bench::AwaitedResponse awaited;
     awaited.note_timeouts(3);
-    awaited.expect(pico_sh2::command::TARE);
+    awaited.expect(pico_sh2::command::ME_CALIBRATION);
     awaited.note_timeouts(3);
-    EXPECT_EQ(awaited.pending(), pico_sh2::command::TARE);
+    EXPECT_EQ(awaited.pending(), pico_sh2::command::ME_CALIBRATION);
     awaited.note_timeouts(4);
     EXPECT_EQ(awaited.pending(), 0);
-    EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::TARE)));
+    EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::ME_CALIBRATION)));
 }
 
 TEST(BenchProtocol, ARefusalEndsTheWaitExceptBusy) {
     using pico_bno085::Error;
     pico_bno085::bench::AwaitedResponse awaited;
-    awaited.expect(pico_sh2::command::TARE);
+    awaited.expect(pico_sh2::command::ME_CALIBRATION);
     awaited.refused(Error::BUSY);
-    EXPECT_EQ(awaited.pending(), pico_sh2::command::TARE);
+    EXPECT_EQ(awaited.pending(), pico_sh2::command::ME_CALIBRATION);
     awaited.refused(Error::NOT_READY);
     EXPECT_EQ(awaited.pending(), 0);
 }
@@ -679,9 +678,9 @@ TEST(BenchProtocol, ARefusalEndsTheWaitExceptBusy) {
 TEST(BenchProtocol, AHubResetEndsTheWait) {
     pico_bno085::bench::AwaitedResponse awaited;
     awaited.note_hub_resets(2);
-    awaited.expect(pico_sh2::command::TARE);
+    awaited.expect(pico_sh2::command::ME_CALIBRATION);
     awaited.note_hub_resets(2);
-    EXPECT_EQ(awaited.pending(), pico_sh2::command::TARE);
+    EXPECT_EQ(awaited.pending(), pico_sh2::command::ME_CALIBRATION);
     awaited.note_hub_resets(3);
     EXPECT_EQ(awaited.pending(), 0);
 }
@@ -689,23 +688,27 @@ TEST(BenchProtocol, AHubResetEndsTheWait) {
 TEST(BenchProtocol, AnAcceptedRestartEndsTheWaitAndARefusedOneFollowsTheRule) {
     using pico_bno085::Error;
     pico_bno085::bench::AwaitedResponse awaited;
-    awaited.expect(pico_sh2::command::TARE);
+    awaited.expect(pico_sh2::command::ME_CALIBRATION);
     awaited.restart(pico_bno085::Result<void>(Error::BUSY));
-    EXPECT_EQ(awaited.pending(), pico_sh2::command::TARE);
+    EXPECT_EQ(awaited.pending(), pico_sh2::command::ME_CALIBRATION);
     awaited.restart(pico_bno085::Result<void>());
     EXPECT_EQ(awaited.pending(), 0);
-    awaited.expect(pico_sh2::command::TARE);
+    awaited.expect(pico_sh2::command::ME_CALIBRATION);
     awaited.restart(pico_bno085::Result<void>(Error::NOT_READY));
     EXPECT_EQ(awaited.pending(), 0);
 }
 
 TEST(BenchProtocol, ACommandWithNoResponseEndsAnEarlierWait) {
     pico_bno085::bench::AwaitedResponse awaited;
-    awaited.expect(pico_sh2::command::TARE);
-    awaited.expect(
-        pico_bno085::bench::response_command(RequestKind::PERIODIC_DCD));
-    EXPECT_EQ(awaited.pending(), 0);
-    EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::TARE)));
+    for (const RequestKind kind : {RequestKind::TARE, RequestKind::TARE_PERSIST,
+                                   RequestKind::PERIODIC_DCD}) {
+        SCOPED_TRACE(static_cast<int>(kind));
+        awaited.expect(pico_sh2::command::ME_CALIBRATION);
+        awaited.expect(pico_bno085::bench::response_command(kind));
+        EXPECT_EQ(awaited.pending(), 0);
+        EXPECT_FALSE(
+            awaited.take(response_to(pico_sh2::command::ME_CALIBRATION)));
+    }
 }
 
 TEST(BenchProtocol, ABusArgumentIsMissingUnknownOrOneOfTwo) {

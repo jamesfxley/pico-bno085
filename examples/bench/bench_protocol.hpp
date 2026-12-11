@@ -648,14 +648,13 @@ Result<void> send_request(Imu& imu, const CalibrationRequest& request) {
 /// for a request the hub does not answer (LP-7).
 constexpr std::uint8_t response_command(RequestKind kind) {
     switch (kind) {
-        case RequestKind::TARE:
-        case RequestKind::TARE_PERSIST:
-            return pico_sh2::command::TARE;
         case RequestKind::CALIBRATE:
         case RequestKind::CALIBRATION_GET:
             return pico_sh2::command::ME_CALIBRATION;
         case RequestKind::SAVE_DCD:
             return pico_sh2::command::SAVE_DCD;
+        case RequestKind::TARE:
+        case RequestKind::TARE_PERSIST:
         case RequestKind::PERIODIC_DCD:
             return 0;
     }

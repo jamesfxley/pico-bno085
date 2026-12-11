@@ -530,7 +530,7 @@ class Guide:
         than the send until that line arrives. The line is new when it
         differs from the last response line before the save; the model
         keeps one response line, so a second identical `# dcd` line, or
-        one replaced by a later `# cal` or `# resp` line, is not seen.
+        one replaced by a later `# cal` line, is not seen.
 
         A retry after a refusal leaves the controller's detail unchanged
         whether the bench accepted it or refused it again in the same

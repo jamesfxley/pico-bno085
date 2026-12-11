@@ -382,7 +382,8 @@ bool handle_calibration_command(pico_bno085::Bno085& imu,
         return true;
     }
     // An accepted command makes its response the next one printed. The hub
-    // sends none to pdcd (1000-3625 §6.4.7), which waits for none.
+    // sends none to pdcd (1000-3625 §6.4.7); tare and tarepersist are taken as
+    // responseless (LP-7). None of the three waits.
     g_awaited.expect(pico_bno085::bench::response_command(parsed.request.kind));
     printf("# ok\n");
     return true;

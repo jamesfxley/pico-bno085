@@ -42,9 +42,11 @@ The following hub behaviours lack device evidence and remain UNCONFIRMED:
 - The interrupt reference for fused reports and their sample phase relative
   to the gyroscope.
 - Calibration survival across `reset()`.
-- The layout of the tare response, which 1000-3625 §6.4.3 names but does not
-  give, and whether the get-calibration command answers with the layout of
-  §6.4.6.3 (LP-7).
+- A bench case for the absence of a Tare Now response (LP-7), covering other
+  axes and bases and a response later than the session's command timeout;
+  whether Persist Tare (1000-3625 §6.4.3) sends no response, as Tare Now does;
+  and whether the get-calibration command answers with the layout of §6.4.6.3
+  (LP-7).
 - The direction of the rotation a quaternion expresses, the axes of the
   reference frame, and the reference the gyro-integrated rotation vector takes
   by default (LP-6).

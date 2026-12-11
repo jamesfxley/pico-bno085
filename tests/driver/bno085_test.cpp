@@ -553,18 +553,23 @@ TEST(Bno085, PeriodicDcdSaveSendsTheManualsEncoding) {
     }
 }
 
-// 1000-3625 6.4.7 and 6.4.9.1: the hub sends no response to these commands,
-// so they neither hold the command slot nor raise a command timeout.
+// The hub sends no response to these commands (Tare Now: LP-7; Configure
+// Periodic DCD Save and Clear DCD and Reset: 1000-3625 6.4.7 and 6.4.9.1), so
+// they neither hold the command slot nor raise a command timeout. Persist Tare
+// is taken as responseless too, UNCONFIRMED on device (FW-2).
 enum class ResponselessCommand : std::uint8_t {
     PERIODIC_DCD_ENABLE,
     PERIODIC_DCD_DISABLE,
-    CLEAR_DCD_AND_RESET
+    CLEAR_DCD_AND_RESET,
+    TARE_NOW,
+    PERSIST_TARE
 };
 
-constexpr std::array<ResponselessCommand, 3> RESPONSELESS_COMMANDS{
+constexpr std::array<ResponselessCommand, 5> RESPONSELESS_COMMANDS{
     ResponselessCommand::PERIODIC_DCD_ENABLE,
     ResponselessCommand::PERIODIC_DCD_DISABLE,
-    ResponselessCommand::CLEAR_DCD_AND_RESET};
+    ResponselessCommand::CLEAR_DCD_AND_RESET, ResponselessCommand::TARE_NOW,
+    ResponselessCommand::PERSIST_TARE};
 
 Result<void> send_responseless(Bno085& driver, ResponselessCommand command) {
     switch (command) {
@@ -572,6 +577,10 @@ Result<void> send_responseless(Bno085& driver, ResponselessCommand command) {
             return driver.set_periodic_dcd(true);
         case ResponselessCommand::PERIODIC_DCD_DISABLE:
             return driver.set_periodic_dcd(false);
+        case ResponselessCommand::TARE_NOW:
+            return driver.tare_now({});
+        case ResponselessCommand::PERSIST_TARE:
+            return driver.persist_tare();
         case ResponselessCommand::CLEAR_DCD_AND_RESET:
             break;
     }
@@ -580,6 +589,7 @@ Result<void> send_responseless(Bno085& driver, ResponselessCommand command) {
 
 TEST(Bno085, ResponselessCommandsDoNotHoldTheCommandSlot) {
     for (const ResponselessCommand command : RESPONSELESS_COMMANDS) {
+        SCOPED_TRACE(static_cast<int>(command));
         FakeHub hub;
         Bno085 driver(hub);
         drive_to_ready(hub, driver);
@@ -591,6 +601,7 @@ TEST(Bno085, ResponselessCommandsDoNotHoldTheCommandSlot) {
 
 TEST(Bno085, ResponselessCommandsRaiseNoCommandTimeout) {
     for (const ResponselessCommand command : RESPONSELESS_COMMANDS) {
+        SCOPED_TRACE(static_cast<int>(command));
         FakeHub hub;
         Bno085 driver(hub);
         drive_to_ready(hub, driver);
@@ -620,6 +631,18 @@ TEST(Bno085, TareNowEmitsCommandWithParams) {
     EXPECT_EQ(last.frame.at(7), 0x00U);  // P0 = subcommand tare-now
     EXPECT_EQ(last.frame.at(8), 0x07U);  // P1 = axis bitmap
     EXPECT_EQ(last.frame.at(9), 0x02U);  // P2 = basis
+}
+
+TEST(Bno085, PersistTareSendsSubcommandOne) {
+    FakeHub hub;
+    Bno085 driver(hub);
+    drive_to_ready(hub, driver);
+    ASSERT_TRUE(driver.persist_tare().ok());
+    driver.service();  // flush the enqueued command request
+    const auto& last = hub.writes().back();
+    EXPECT_EQ(write_report_id(last), pico_sh2::COMMAND_REQUEST_REPORT);
+    EXPECT_EQ(last.frame.at(6), pico_sh2::command::TARE);  // cmd byte
+    EXPECT_EQ(last.frame.at(7), 0x01U);  // P0 = subcommand persist
 }
 
 TEST(Bno085, OnlyOneCommandOutstanding) {

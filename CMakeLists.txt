@@ -5,7 +5,7 @@ include(cmake/pico_family_bootstrap.cmake)
 # pico-logging's lock-free atomics require RP2350 exclusive access (AR-5).
 pico_family_bootstrap(PICO_BNO085 PLATFORM rp2350)
 
-project(pico_bno085 VERSION 0.2.0 LANGUAGES C CXX ASM)
+project(pico_bno085 VERSION 0.3.0 LANGUAGES C CXX ASM)
 
 house_cxx_common_settings(${PICO_BNO085_BUILD_FIRMWARE})
 pico_family_init_sdk(${PICO_BNO085_BUILD_FIRMWARE})

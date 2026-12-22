@@ -40,6 +40,8 @@ constexpr int ONE_SECOND = 1'000;
 constexpr int ONE_MINUTE = 60'000;
 
 constexpr std::uint64_t MS = 1'000;
+// The driver keeps the low 32 bits of the clock.
+constexpr std::uint64_t CLOCK_WRAP_US = std::uint64_t{1} << 32U;
 
 double ms_between(std::uint64_t from_us, std::uint64_t to_us) {
     return static_cast<double>(to_us - from_us) / 1'000.0;
@@ -272,6 +274,14 @@ class HubSilence : public ::testing::Test {
             driver()
                 .enable_sensor(sensor, {.report_interval_us = interval_us})
                 .ok());
+    }
+
+    // Advance a streaming hub to this long before the driver's clock wraps.
+    void approach_clock_wrap(std::uint64_t before_us) {
+        run(ONE_SECOND);
+        hub().tick(CLOCK_WRAP_US - before_us - hub().now_us());
+        driver().service();
+        ASSERT_TRUE(driver().ready());
     }
 
     bool reports_flow() {
@@ -662,6 +672,33 @@ TEST_F(HubSilence, AHubWithNoSensorEnabledIsNotProbed) {
     run(ONE_MINUTE);
     EXPECT_TRUE(driver().ready());
     EXPECT_EQ(hub().get_features().size(), asked);
+}
+
+// The limits of TR-2 hold for waits that span the clock's wrap, about every
+// 71 minutes.
+TEST_F(HubSilence, TheClockWrapDoesNotChangeTheSilenceLimit) {
+    approach_clock_wrap(1'000 * MS);
+    hub().mute();
+    const std::uint64_t muted = hub().now_us();
+    EXPECT_NEAR(ms_between(muted, time_of_fault()), 3'495, 15);
+}
+
+TEST_F(HubSilence, TheClockWrapDoesNotChangeTheRequestTimeout) {
+    approach_clock_wrap(250 * MS);
+    hub().ignore_set_features(3);
+    const std::uint64_t asked = hub().now_us();
+    enable(SensorId::ROTATION_VECTOR, INTERVAL_US);
+    EXPECT_NEAR(ms_between(asked, time_of_fault()), 1'500, 15);
+}
+
+TEST_F(HubSilence, TheClockWrapDoesNotChangeTheRefusalLimit) {
+    approach_clock_wrap(750 * MS);
+    hub().refuse_writes();
+    const std::uint64_t refused = hub().now_us();
+    while (driver().flush(SensorId::GAME_ROTATION_VECTOR).ok()) {
+    }
+    enable(SensorId::ROTATION_VECTOR, INTERVAL_US);
+    EXPECT_NEAR(ms_between(refused, time_of_fault()), 1'500, 15);
 }
 
 }  // namespace

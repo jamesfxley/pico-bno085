@@ -425,26 +425,22 @@ class Bno085 {
     [[nodiscard]] const sh2::Session& session() const { return session_; }
 
    private:
-    sh2::FeatureConfig* find_desired(sh2::reports::SensorId sensor);
-
-    void erase_desired(sh2::reports::SensorId sensor);
-
     // Send unsent requests in table order until the TX queue fills; the next
     // service() flushes the queue and resumes (BR-2). Requests the hub has not
-    // confirmed in time become unsent again. Return false when one has used
-    // its last attempt or cannot be written (AR-3, AR-7).
-    bool pump_requests();
-
-    // Mark every request unsent.
-    void schedule_reapply(bool after_reset);
+    // confirmed in time become unsent again. Return false when the hub must be
+    // given up: a request has used its last attempt or cannot be written, or
+    // the hub is silent (AR-3, AR-7). One walk of the table does all of it,
+    // because each walk is unrolled over the table's capacity.
+    bool supervise_hub();
 
     // Whether every write has been refused for as long as a request may stay
     // unconfirmed. Call once per service() (AR-7).
-    bool writes_refused_too_long();
+    bool writes_refused_too_long(std::uint32_t now);
 
-    // Ask a silent hub for one sensor's configuration. Return false when it
-    // has answered none of the attempts (AR-7).
-    bool check_silence();
+    // Ask a silent hub for the configuration of `running`, a sensor that is
+    // enabled, or nullptr when none is. Return false when the hub has answered
+    // none of the attempts (AR-7).
+    bool check_silence(std::uint32_t now, const sh2::FeatureConfig* running);
 
     // Fault until begin(), with the hub held in reset (AR-7).
     void fail_unresponsive();
@@ -467,7 +463,7 @@ class Bno085 {
     /// A desired configuration and the progress of its request.
     struct Desired {
         sh2::FeatureConfig config{};
-        std::uint64_t queried_at_us = 0;
+        std::uint32_t queried_at_us = 0;
         std::uint8_t attempts = 0;
         RequestState request = RequestState::UNSENT;
         bool after_reset = false;  // confirmation counts as a re-enable
@@ -490,14 +486,18 @@ class Bno085 {
     bool was_ready_ = false;      // last observed session READY state
     bool pending_reset_ = false;  // a hub reset occurred; recovery is in flight
 
+    // The times below, and Desired's, are the low 32 bits of the HAL clock.
+    // Unsigned differences span its wrap, so an interval reads correctly up to
+    // 71 minutes. Refusals that last longer can delay their fault by up to
+    // REFUSAL_LIMIT_US.
+
     // The hub is silent while the session's cargo count stands still (AR-7).
-    std::uint64_t heard_at_us_ = 0;
-    std::uint64_t probed_at_us_ = 0;
+    std::uint32_t waiting_since_us_ = 0;  // last cargo heard, or last probe
     std::uint32_t cargoes_heard_ = 0;
     std::uint8_t probes_ = 0;
 
     // Writes refused since the last accepted one (AR-7).
-    std::uint64_t refused_at_us_ = 0;
+    std::uint32_t refused_at_us_ = 0;
     std::uint32_t cargoes_written_ = 0;
     std::uint32_t write_errors_ = 0;
     bool writes_refused_ = false;

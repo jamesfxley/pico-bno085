@@ -32,9 +32,9 @@ namespace {
 // Guards, not datasheet figures: the documents give no maximum response time
 // (TR-2).
 constexpr std::uint8_t MAX_ATTEMPTS = 3;
-constexpr std::uint64_t SILENCE_LIMIT_US = 2'000'000;
-constexpr std::uint64_t REFUSAL_LIMIT_US =
-    MAX_ATTEMPTS * BNO085_TRANSACTION_TIMEOUT_US;
+constexpr std::uint32_t SILENCE_LIMIT_US = 2'000'000;
+constexpr std::uint32_t RESPONSE_LIMIT_US = BNO085_TRANSACTION_TIMEOUT_US;
+constexpr std::uint32_t REFUSAL_LIMIT_US = MAX_ATTEMPTS * RESPONSE_LIMIT_US;
 
 constexpr bool runs(const FeatureConfig& config) {
     return config.report_interval_us != 0;
@@ -69,7 +69,13 @@ void Bno085::service() {
     // A reset can complete its handshake within one service() call, leaving
     // READY unchanged.
     if (now_ready && (!was_ready_ || pending_reset_)) {
-        schedule_reapply(pending_reset_);
+        // Every request starts again, unsent.
+        desired_.for_each([this](SensorId, Desired& desired) {
+            desired.request = RequestState::UNSENT;
+            desired.attempts = 0;
+            desired.after_reset = pending_reset_;
+            return DesiredMap::Visit::CONTINUE;
+        });
         // Refusals counted before READY do not start the refusal limit.
         writes_refused_ = false;
         write_errors_ = session_.counters().write_errors;
@@ -79,7 +85,7 @@ void Bno085::service() {
         }
     }
     was_ready_ = now_ready;
-    if (now_ready && (!pump_requests() || !check_silence())) {
+    if (now_ready && !supervise_hub()) {
         fail_unresponsive();
     }
 }
@@ -121,7 +127,7 @@ Result<Bno085::EnableState> Bno085::enable_sensor(const FeatureConfig& config) {
 }
 
 Result<void> Bno085::disable_sensor(SensorId sensor) {
-    FeatureConfig* slot = find_desired(sensor);
+    const FeatureConfig* slot = desired_config(sensor);
     if (slot == nullptr) {
         return Result<void>{};
     }
@@ -135,17 +141,12 @@ Result<void> Bno085::disable_sensor(SensorId sensor) {
             return from_sh2(sent.error());
         }
     }
-    erase_desired(sensor);
+    desired_.erase(sensor);
     return Result<void>{};
 }
 
 const FeatureConfig* Bno085::desired_config(SensorId sensor) const {
     const Desired* entry = desired_.find(sensor);
-    return entry != nullptr ? &entry->config : nullptr;
-}
-
-FeatureConfig* Bno085::find_desired(SensorId sensor) {
-    Desired* entry = desired_.find(sensor);
     return entry != nullptr ? &entry->config : nullptr;
 }
 
@@ -160,8 +161,6 @@ Bno085::Desired* Bno085::store_desired(const FeatureConfig& config) {
     return entry;
 }
 
-void Bno085::erase_desired(SensorId sensor) { desired_.erase(sensor); }
-
 sh2::Result<void> Bno085::send_request(Desired& desired) {
     const sh2::Result<void> sent = session_.set_feature(desired.config);
     if (sent.ok()) {
@@ -171,13 +170,14 @@ sh2::Result<void> Bno085::send_request(Desired& desired) {
     return sent;
 }
 
-bool Bno085::pump_requests() {
-    const std::uint64_t now = hal_->now_us();
+bool Bno085::supervise_hub() {
+    const auto now = static_cast<std::uint32_t>(hal_->now_us());
+    const FeatureConfig* running = nullptr;
     bool answered = true;
     bool outstanding = false;
     desired_.for_each([&](SensorId sensor, Desired& desired) {
         if (desired.request == RequestState::QUERIED &&
-            now - desired.queried_at_us >= BNO085_TRANSACTION_TIMEOUT_US) {
+            now - desired.queried_at_us >= RESPONSE_LIMIT_US) {
             if (desired.attempts >= MAX_ATTEMPTS) {
                 PICO_LOG_ERROR << "bno085: sensor " << static_cast<int>(sensor)
                                << " not confirmed";
@@ -198,26 +198,19 @@ bool Bno085::pump_requests() {
             desired.queried_at_us = now;
         }
         outstanding = outstanding || desired.request != RequestState::CONFIRMED;
+        if (running == nullptr && runs(desired.config)) {
+            running = &desired.config;
+        }
         return DesiredMap::Visit::CONTINUE;
     });
     // A request held back by a queue that never drains has no timeout running.
-    const bool refused = writes_refused_too_long();
-    return answered && !(outstanding && refused);
+    const bool refused = writes_refused_too_long(now);
+    return answered && !(outstanding && refused) && check_silence(now, running);
 }
 
-void Bno085::schedule_reapply(bool after_reset) {
-    desired_.for_each([after_reset](SensorId, Desired& desired) {
-        desired.request = RequestState::UNSENT;
-        desired.attempts = 0;
-        desired.after_reset = after_reset;
-        return DesiredMap::Visit::CONTINUE;
-    });
-}
-
-bool Bno085::writes_refused_too_long() {
+bool Bno085::writes_refused_too_long(std::uint32_t now) {
     const std::uint32_t errors = session_.counters().write_errors;
     const std::uint32_t written = session_.counters().cargoes_out;
-    const std::uint64_t now = hal_->now_us();
     if (written != cargoes_written_) {
         writes_refused_ = false;
     }
@@ -230,28 +223,18 @@ bool Bno085::writes_refused_too_long() {
     return writes_refused_ && now - refused_at_us_ >= REFUSAL_LIMIT_US;
 }
 
-bool Bno085::check_silence() {
-    const std::uint64_t now = hal_->now_us();
+bool Bno085::check_silence(std::uint32_t now, const FeatureConfig* running) {
     const std::uint32_t cargoes = session_.counters().cargoes_in;
-    const FeatureConfig* running = nullptr;
-    desired_.for_each([&running](SensorId, Desired& desired) {
-        if (!runs(desired.config)) {
-            return DesiredMap::Visit::CONTINUE;
-        }
-        running = &desired.config;
-        return DesiredMap::Visit::STOP;
-    });
     // A hub with no sensor enabled has nothing to say.
     if (running == nullptr || cargoes != cargoes_heard_) {
         cargoes_heard_ = cargoes;
-        heard_at_us_ = now;
+        waiting_since_us_ = now;
         probes_ = 0;
         return true;
     }
-    const bool due = probes_ == 0
-                         ? now - heard_at_us_ >= SILENCE_LIMIT_US
-                         : now - probed_at_us_ >= BNO085_TRANSACTION_TIMEOUT_US;
-    if (!due) {
+    const std::uint32_t limit =
+        probes_ == 0 ? SILENCE_LIMIT_US : RESPONSE_LIMIT_US;
+    if (now - waiting_since_us_ < limit) {
         return true;
     }
     if (probes_ >= MAX_ATTEMPTS) {
@@ -260,7 +243,7 @@ bool Bno085::check_silence() {
     // A refusal means the queue is full. A silent hub never drains it, so the
     // attempt counts either way.
     static_cast<void>(session_.get_feature(running->sensor));
-    probed_at_us_ = now;
+    waiting_since_us_ = now;
     ++probes_;
     return true;
 }

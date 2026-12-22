@@ -9,15 +9,15 @@
 #include "pico_bno085/driver/bno085.hpp"
 #include "pico_bno085/hal/i2c_hal_transport.hpp"
 #include "pico_logging/logging/logging.hpp"
-#include "pico_sh2/reports/decoders.hpp"
-#include "pico_sh2/reports/sensor_event.hpp"
-#include "pico_sh2/reports/sensor_id.hpp"
+#include "sh2/reports/decoders.hpp"
+#include "sh2/reports/sensor_event.hpp"
+#include "sh2/reports/sensor_id.hpp"
 
 namespace {
 
-using pico_sh2::reports::RotationSample;
-using pico_sh2::reports::SensorEvent;
-using pico_sh2::reports::SensorId;
+using sh2::reports::RotationSample;
+using sh2::reports::SensorEvent;
+using sh2::reports::SensorId;
 
 constexpr std::uint32_t ROTATION_VECTOR_INTERVAL_US = 20'000;  // 50 Hz
 
@@ -26,7 +26,7 @@ void on_event(void* /*ctx*/, const SensorEvent& event) {
     if (rotation == nullptr) {
         return;
     }
-    const pico_sh2::reports::Quaternion& quat = rotation->unit;
+    const sh2::reports::Quaternion& quat = rotation->unit;
     PICO_LOG_INFO << "rv i=" << quat.i << " j=" << quat.j << " k=" << quat.k
                   << " r=" << quat.real;
 }
@@ -47,7 +47,7 @@ int main() {
     }
 
     pico_bno085::Bno085& imu = g_imu;
-    imu.set_event_sink(pico_sh2::reports::EventSink(&on_event, nullptr));
+    imu.set_event_sink(sh2::reports::EventSink(&on_event, nullptr));
     imu.begin();
 
     // A full desired table would fail. One sensor cannot fill it.

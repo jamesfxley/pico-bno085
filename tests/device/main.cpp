@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Device checks for shared wiring, reset recovery and invalid pins
-// (HR-3, AR-3, HR-4).
+// Device checks for the session layout, shared wiring, reset recovery and
+// invalid pins (AR-6, HR-3, AR-3, HR-4).
 #include <array>
 #include <charconv>
 #include <cstddef>
@@ -23,14 +23,15 @@
 #include "pico_bno085/hal/i2c_hal_transport.hpp"
 #include "pico_bno085/hal/spi_hal_transport.hpp"
 #include "pico_family/device_test.hpp"
-#include "pico_sh2/reports/sensor_event.hpp"
-#include "pico_sh2/reports/sensor_id.hpp"
-#include "pico_sh2/util/result.hpp"
+#include "sh2/reports/sensor_event.hpp"
+#include "sh2/reports/sensor_id.hpp"
+#include "sh2/sh2/session.hpp"
+#include "sh2/util/result.hpp"
 
 namespace {
 
-using pico_sh2::reports::SensorEvent;
-using pico_sh2::reports::SensorId;
+using sh2::reports::SensorEvent;
+using sh2::reports::SensorId;
 
 constexpr std::uint32_t GUARD_MS = 3000;
 constexpr std::uint32_t REPORT_INTERVAL_US = 20'000;
@@ -66,6 +67,62 @@ struct FailureText {
         size += static_cast<std::size_t>(converted.ptr - remaining.data());
     }
 };
+
+struct BindingField {
+    std::string_view name;
+    std::size_t sh2::SessionBinding::* member;
+};
+
+constexpr std::array BINDING_FIELDS{
+    BindingField{.name = "max_rx_transfer_len",
+                 .member = &sh2::SessionBinding::max_rx_transfer_len},
+    BindingField{.name = "max_cargo_len",
+                 .member = &sh2::SessionBinding::max_cargo_len},
+    BindingField{.name = "max_tx_cargo",
+                 .member = &sh2::SessionBinding::max_tx_cargo},
+    BindingField{.name = "tx_queue_depth",
+                 .member = &sh2::SessionBinding::tx_queue_depth},
+    BindingField{.name = "frs_max_words",
+                 .member = &sh2::SessionBinding::frs_max_words},
+    BindingField{.name = "max_enabled_sensors",
+                 .member = &sh2::SessionBinding::max_enabled_sensors},
+    BindingField{.name = "session_size",
+                 .member = &sh2::SessionBinding::session_size},
+    BindingField{.name = "session_align",
+                 .member = &sh2::SessionBinding::session_align},
+};
+static_assert(sizeof(sh2::SessionBinding) ==
+                  BINDING_FIELDS.size() * sizeof(std::size_t),
+              "BINDING_FIELDS names every member of SessionBinding");
+
+// Names every member in which this file and the compiled library differ.
+bool binding_matches(FailureText& text) {
+    const auto caller = sh2::Session::caller_binding();
+    const auto library = sh2::library_binding();
+    for (const auto& field : BINDING_FIELDS) {
+        if (caller.*field.member != library.*field.member) {
+            text.append(text.size == 0 ? "" : "; ");
+            text.append(field.name);
+            text.field(" caller=",
+                       static_cast<std::int64_t>(caller.*field.member));
+            text.field(" library=",
+                       static_cast<std::int64_t>(library.*field.member));
+        }
+    }
+    return caller == library;
+}
+
+// Ends the run on a difference: the driver would construct its own session
+// layout in storage that this file sizes, and could write past it.
+void check_binding(pico_family::device_test::Run& run) {
+    FailureText text;
+    const bool matches = binding_matches(text);
+    run.check("AR-6", "target-consumer-matches-session-binding", matches,
+              std::string_view(text.bytes.data(), text.size));
+    if (!matches) {
+        run.finish();
+    }
+}
 
 // Static session buffers and IRQ registrations outlive every case.
 // Only one transport owns the shared wiring at a time.
@@ -144,7 +201,7 @@ void check_refusal(pico_family::device_test::Run& run, DeviceState& state,
     auto& text = state.failure_text;
     text = {};
     bool passed =
-        !result.ok() && result.error() == pico_sh2::Sh2Error::INVALID_ARGUMENT;
+        !result.ok() && result.error() == sh2::Sh2Error::INVALID_ARGUMENT;
     if (!passed) {
         text.field("init result=",
                    result.ok() ? -1 : static_cast<int>(result.error()));
@@ -261,6 +318,7 @@ bool reset_restores_sensor(DeviceState& state) {
 int main() {
     stdio_init_all();
     pico_family::device_test::Run run;
+    check_binding(run);
     static DeviceState state;
     state.run_deadline = make_timeout_time_ms(RUN_GUARD_MS);
 

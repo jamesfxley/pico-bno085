@@ -14,10 +14,10 @@
 #include "pico_bno085/hal/detail/pin_mux.hpp"
 #include "pico_bno085/hal/duplex_write.hpp"
 #include "pico_bno085/hal/pins.hpp"
-#include "pico_sh2/sh2/hal_transport.hpp"
-#include "pico_sh2/shtp/channels.hpp"
-#include "pico_sh2/shtp/header.hpp"
-#include "pico_sh2/util/result.hpp"
+#include "sh2/sh2/hal_transport.hpp"
+#include "sh2/shtp/channels.hpp"
+#include "sh2/shtp/header.hpp"
+#include "sh2/util/result.hpp"
 
 namespace pico_bno085::hal {
 
@@ -46,11 +46,11 @@ void SpiHalTransport::end() {
     gpio_init(config_.csn_pin);
 }
 
-pico_sh2::Result<void> SpiHalTransport::init() {
+sh2::Result<void> SpiHalTransport::init() {
     // Reject rates above the hub's limit before touching pins
     // (1000-3927 §6.5.2) (HR-4).
     if (config_.baud_hz > SPI_MAX_BAUD_HZ) {
-        return pico_sh2::Sh2Error::INVALID_ARGUMENT;
+        return sh2::Sh2Error::INVALID_ARGUMENT;
     }
     // Reject unreachable or out-of-bank GPIOs before touching pins (HR-4).
     // CSN is a plain GPIO and needs only the bank bound.
@@ -61,7 +61,7 @@ pico_sh2::Result<void> SpiHalTransport::init() {
         !detail::spi_tx(config_.mosi_pin, index, BOUNDS) ||
         !detail::in_bank(config_.csn_pin, BOUNDS) ||
         !detail::in_bank(config_.control.hintn_pin, BOUNDS)) {
-        return pico_sh2::Sh2Error::INVALID_ARGUMENT;
+        return sh2::Sh2Error::INVALID_ARGUMENT;
     }
     // Straps and NRST first (PS1:PS0 = 1:1 selects SPI), hub held in reset.
     core_.begin_straps();
@@ -69,7 +69,7 @@ pico_sh2::Result<void> SpiHalTransport::init() {
     // The SDK's rounded rate can exceed the requested rate.
     if (spi_init(config_.instance, config_.baud_hz) > SPI_MAX_BAUD_HZ) {
         spi_deinit(config_.instance);
-        return pico_sh2::Sh2Error::INVALID_ARGUMENT;
+        return sh2::Sh2Error::INVALID_ARGUMENT;
     }
     spi_set_format(config_.instance, 8, SPI_CPOL_1, SPI_CPHA_1, SPI_MSB_FIRST);
     gpio_set_function(config_.miso_pin, GPIO_FUNC_SPI);
@@ -98,23 +98,23 @@ bool SpiHalTransport::wake_and_wait() {
     return true;
 }
 
-pico_sh2::Result<pico_sh2::ReceivedTransfer> SpiHalTransport::read_transfer(
+sh2::Result<sh2::ReceivedTransfer> SpiHalTransport::read_transfer(
     std::span<std::uint8_t> dst) {
     // A public override can receive a short span, although the session never
     // passes one. It is rejected before dst.data() is written, because
     // total - HEADER_SIZE would underflow for it.
-    if (dst.size() < pico_sh2::shtp::HEADER_SIZE) {
-        return pico_sh2::Sh2Error::INVALID_ARGUMENT;
+    if (dst.size() < sh2::shtp::HEADER_SIZE) {
+        return sh2::Sh2Error::INVALID_ARGUMENT;
     }
     if (pending_length_ != 0) {
         if (dst.size() < pending_length_) {
-            return pico_sh2::Sh2Error::INVALID_ARGUMENT;
+            return sh2::Sh2Error::INVALID_ARGUMENT;
         }
         std::copy_n(pending_.begin(), pending_length_, dst.begin());
         const auto length = pending_length_;
         pending_length_ = 0;
-        return pico_sh2::ReceivedTransfer{.length = length,
-                                          .intn_edge_us = pending_edge_us_};
+        return sh2::ReceivedTransfer{.length = length,
+                                     .intn_edge_us = pending_edge_us_};
     }
     // Take the timestamp while clearing the latch (AR-2). A fresh edge during
     // this single transfer belongs to the next cargo (1000-3535 §2.6).
@@ -125,46 +125,46 @@ pico_sh2::Result<pico_sh2::ReceivedTransfer> SpiHalTransport::read_transfer(
 
     // The body follows the header within one CSN assertion.
     spi_read_blocking(config_.instance, READ_FILL, dst.data(),
-                      pico_sh2::shtp::HEADER_SIZE);
+                      sh2::shtp::HEADER_SIZE);
 
-    auto parsed = pico_sh2::shtp::parse_header(
-        std::span(dst.data(), pico_sh2::shtp::HEADER_SIZE));
+    auto parsed =
+        sh2::shtp::parse_header(std::span(dst.data(), sh2::shtp::HEADER_SIZE));
     if (!parsed.ok()) {
         // Pass the reserved dead-bus pattern to the engine so reset recovery
         // can run (1000-3535 §2.2) (SR-5).
         core_.note_absent_read();
         deassert_csn(config_.csn_pin);
-        return pico_sh2::ReceivedTransfer{.length = pico_sh2::shtp::HEADER_SIZE,
-                                          .intn_edge_us = edge_us};
+        return sh2::ReceivedTransfer{.length = sh2::shtp::HEADER_SIZE,
+                                     .intn_edge_us = edge_us};
     }
-    if (parsed.value().transfer_length <= pico_sh2::shtp::HEADER_SIZE) {
+    if (parsed.value().transfer_length <= sh2::shtp::HEADER_SIZE) {
         // A null header carries no cargo (1000-3535 §2.3.1).
         deassert_csn(config_.csn_pin);
-        return pico_sh2::ReceivedTransfer{.length = pico_sh2::shtp::HEADER_SIZE,
-                                          .intn_edge_us = edge_us};
+        return sh2::ReceivedTransfer{.length = sh2::shtp::HEADER_SIZE,
+                                     .intn_edge_us = edge_us};
     }
 
     const std::size_t length = parsed.value().transfer_length;
     const std::size_t total = length < dst.size() ? length : dst.size();
-    const std::size_t body = total - pico_sh2::shtp::HEADER_SIZE;
+    const std::size_t body = total - sh2::shtp::HEADER_SIZE;
     spi_read_blocking(config_.instance, READ_FILL,
-                      dst.data() + pico_sh2::shtp::HEADER_SIZE, body);
+                      dst.data() + sh2::shtp::HEADER_SIZE, body);
 
     deassert_csn(config_.csn_pin);
-    return pico_sh2::ReceivedTransfer{.length = total, .intn_edge_us = edge_us};
+    return sh2::ReceivedTransfer{.length = total, .intn_edge_us = edge_us};
 }
 
-pico_sh2::Result<void> SpiHalTransport::write_transfer(
+sh2::Result<void> SpiHalTransport::write_transfer(
     std::span<const std::uint8_t> frame) {
-    if (frame.size() < pico_sh2::shtp::HEADER_SIZE ||
+    if (frame.size() < sh2::shtp::HEADER_SIZE ||
         frame.size() > pending_.size()) {
-        return pico_sh2::Sh2Error::INVALID_ARGUMENT;
+        return sh2::Sh2Error::INVALID_ARGUMENT;
     }
     if (pending_length_ != 0) {
-        return pico_sh2::Sh2Error::BUSY;
+        return sh2::Sh2Error::BUSY;
     }
     if (!wake_and_wait()) {
-        return pico_sh2::Sh2Error::TIMEOUT;
+        return sh2::Sh2Error::TIMEOUT;
     }
     assert_csn(config_.csn_pin);
     gpio_put(core_.wake_pin(), true);
@@ -172,16 +172,16 @@ pico_sh2::Result<void> SpiHalTransport::write_transfer(
     // (HR-4).
     const auto edge_us = core_.consume().edge_us;
     spi_write_read_blocking(config_.instance, frame.data(), pending_.data(),
-                            pico_sh2::shtp::HEADER_SIZE);
+                            sh2::shtp::HEADER_SIZE);
     const auto plan = duplex_write(
         frame.size(), std::span<const std::uint8_t, 4>(pending_.data(), 4),
         pending_.size());
     // The longer direction sets the transfer length (1000-3535 §2.3.1) (HR-4).
-    if (frame.size() > pico_sh2::shtp::HEADER_SIZE) {
+    if (frame.size() > sh2::shtp::HEADER_SIZE) {
         spi_write_read_blocking(config_.instance,
-                                frame.data() + pico_sh2::shtp::HEADER_SIZE,
-                                pending_.data() + pico_sh2::shtp::HEADER_SIZE,
-                                frame.size() - pico_sh2::shtp::HEADER_SIZE);
+                                frame.data() + sh2::shtp::HEADER_SIZE,
+                                pending_.data() + sh2::shtp::HEADER_SIZE,
+                                frame.size() - sh2::shtp::HEADER_SIZE);
     }
     if (plan.received > frame.size()) {
         spi_read_blocking(config_.instance, READ_FILL,

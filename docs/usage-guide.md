@@ -130,7 +130,7 @@ until after the first H_INTN assertion. PS0 then becomes active-low WAKE
 After NRST is released the hub takes at least 90 ms (datasheet t1) to assert
 H_INTN for the first time, then emits the SHTP advertisement, an
 executable-channel reset-complete, and an unsolicited SH-2 initialize response.
-The driver's `begin()` sequences this without blocking; see the pico-sh2 session
+The driver's `begin()` sequences this without blocking; see the sh2 session
 specification for the ordering requirements.
 
 ## Flash and run
@@ -156,7 +156,7 @@ loop reports a failed handshake:
 bno085 startup faulted in phase 3, error 2
 ```
 
-The phase is a `pico_sh2::StartupPhase` and the error a `pico_bno085::Error`
+The phase is an `sh2::StartupPhase` and the error a `pico_bno085::Error`
 (TR-1). `WAIT_ADVERTISEMENT` with `TIMEOUT` means no advertisement arrived.
 Possible causes include a wrong address, an unpowered part or straps selecting
 the other bus. `WAIT_RESET_COMPLETE` or `WAIT_INITIALIZE` means the

@@ -1,9 +1,9 @@
 # Library overrides. Header diagnostics use the including translation unit's
-# configuration, so pico-sh2's magic-number override is repeated here.
+# configuration, so sh2's magic-number override is repeated here.
 InheritParentConfig: true
 
 Checks: >
   -readability-magic-numbers
 
 # readability-magic-numbers: literals transcribe pin assignments and wire
-# fields from the cited manuals, including pico-sh2 headers.
+# fields from the cited manuals, including sh2 headers.

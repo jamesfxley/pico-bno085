@@ -12,7 +12,7 @@
 #include <cstdint>
 
 #include "hardware/gpio.h"
-#include "pico_sh2/util/result.hpp"
+#include "sh2/util/result.hpp"
 
 namespace pico_bno085::hal {
 
@@ -108,12 +108,12 @@ void unregister_latch(const HintnLatch* latch) {
 
 }  // namespace
 
-pico_sh2::Result<void> HintnLatch::begin(std::uint32_t pin) {
+sh2::Result<void> HintnLatch::begin(std::uint32_t pin) {
     if (pin >= NUM_BANK0_GPIOS) {
-        return pico_sh2::Sh2Error::INVALID_ARGUMENT;
+        return sh2::Sh2Error::INVALID_ARGUMENT;
     }
     if (!register_latch(this)) {
-        return pico_sh2::Sh2Error::TABLE_FULL;
+        return sh2::Sh2Error::TABLE_FULL;
     }
     pin_ = pin;
     begun_ = true;

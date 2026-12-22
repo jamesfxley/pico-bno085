@@ -19,7 +19,7 @@ target_include_directories(pico_bno085_hal_core INTERFACE
 )
 
 target_compile_features(pico_bno085_hal_core INTERFACE cxx_std_20)
-target_link_libraries(pico_bno085_hal_core INTERFACE pico_sh2::sh2)
+target_link_libraries(pico_bno085_hal_core INTERFACE sh2::sh2)
 
 # The SDK-backed transport module builds only for firmware.
 if(PICO_BNO085_BUILD_FIRMWARE)

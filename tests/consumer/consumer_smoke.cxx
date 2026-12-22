@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Installed-package consumer. Every symbol must arrive through the package,
-// including transitive pico-sh2, pico-logging and emb-util dependencies.
+// including transitive sh2, pico-logging and emb-util dependencies.
 #include <cstdint>
 #include <cstdio>
 
@@ -8,9 +8,9 @@
 // Exercise the installed tracing header and target.
 #include "pico_bno085/testing/tracing_transport.hpp"
 
-// PICO_SH2_ACTIVE_PROFILE must come from the installed target.
+// SH2_ACTIVE_PROFILE must come from the installed target.
 // EXPECT_LARGE is the profile selected by the consumer harness.
-using Profile = PICO_SH2_ACTIVE_PROFILE;
+using Profile = SH2_ACTIVE_PROFILE;
 #ifdef EXPECT_LARGE
 static_assert(Profile::MAX_CARGO_LEN == 1024,
               "the large profile did not reach this translation unit");
@@ -26,7 +26,7 @@ int main() {
     std::printf("pico_bno085 %d.%d.%d\n", pico_bno085::VERSION_MAJOR,
                 pico_bno085::VERSION_MINOR, pico_bno085::VERSION_PATCH);
 
-    // Naming Bno085 checks its header and transitive pico-sh2 includes.
+    // Naming Bno085 checks its header and transitive sh2 includes.
     using Driver = pico_bno085::Bno085;
     static_assert(sizeof(Driver) > 0);
 
@@ -34,9 +34,9 @@ int main() {
     using Tracer = pico_bno085::testing::TracingTransport;
     static_assert(sizeof(Tracer) > 0);
 
-    // Exercise a transitive pico-sh2 type.
+    // Exercise a transitive sh2 type.
     constexpr auto SENSOR =
-        static_cast<std::uint8_t>(pico_sh2::reports::SensorId::ROTATION_VECTOR);
+        static_cast<std::uint8_t>(sh2::reports::SensorId::ROTATION_VECTOR);
     std::printf("rotation vector sensor id = %u\n", SENSOR);
     return 0;
 }

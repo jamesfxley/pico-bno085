@@ -14,22 +14,22 @@
 #include <system_error>
 #include <vector>
 
-#include "pico_sh2/reports/sensor_id.hpp"
-#include "pico_sh2/sh2/command.hpp"
-#include "pico_sh2/sh2/feature.hpp"
-#include "pico_sh2/sh2/hal_transport.hpp"
-#include "pico_sh2/sh2/profile.hpp"
-#include "pico_sh2/sh2/session.hpp"
-#include "pico_sh2/sh2/startup_phase.hpp"
-#include "pico_sh2/shtp/channels.hpp"
-#include "pico_sh2/testing/fake_hub.hpp"
-#include "pico_sh2/util/result.hpp"
+#include "sh2/reports/sensor_id.hpp"
+#include "sh2/sh2/command.hpp"
+#include "sh2/sh2/feature.hpp"
+#include "sh2/sh2/hal_transport.hpp"
+#include "sh2/sh2/profile.hpp"
+#include "sh2/sh2/session.hpp"
+#include "sh2/sh2/startup_phase.hpp"
+#include "sh2/shtp/channels.hpp"
+#include "sh2/testing/fake_hub.hpp"
+#include "sh2/util/result.hpp"
 
 namespace pico_bno085 {
 namespace {
 
-using pico_sh2::reports::SensorId;
-using pico_sh2::testing::FakeHub;
+using sh2::reports::SensorId;
+using sh2::testing::FakeHub;
 
 std::vector<std::uint8_t> frame(std::uint8_t channel, std::uint8_t seq,
                                 std::vector<std::uint8_t> payload) {
@@ -84,7 +84,7 @@ std::uint8_t write_report_id(const FakeHub::CapturedWrite& write) {
 int count_set_feature(const FakeHub& hub, SensorId sensor) {
     int n = 0;
     for (const auto& write : hub.writes()) {
-        if (write_report_id(write) == pico_sh2::SET_FEATURE_COMMAND &&
+        if (write_report_id(write) == sh2::SET_FEATURE_COMMAND &&
             write.frame.at(5) == static_cast<std::uint8_t>(sensor)) {
             ++n;
         }
@@ -95,27 +95,27 @@ int count_set_feature(const FakeHub& hub, SensorId sensor) {
 // Driver errors use the local taxonomy (AR-4).
 
 TEST(Bno085Error, MapsEachProtocolCodeToOneADriverCallerCanActOn) {
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::NONE), Error::NONE);
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::BUS_ERROR), Error::BUS_ERROR);
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::TIMEOUT), Error::TIMEOUT);
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::NOT_READY), Error::NOT_READY);
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::HUB_RESET), Error::NOT_READY);
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::BUSY), Error::BUSY);
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::UNSUPPORTED), Error::UNSUPPORTED);
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::INVALID_ARGUMENT),
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::NONE), Error::NONE);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::BUS_ERROR), Error::BUS_ERROR);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::TIMEOUT), Error::TIMEOUT);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::NOT_READY), Error::NOT_READY);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::HUB_RESET), Error::NOT_READY);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::BUSY), Error::BUSY);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::UNSUPPORTED), Error::UNSUPPORTED);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::INVALID_ARGUMENT),
               Error::INVALID_ARGUMENT);
 }
 
 TEST(Bno085Error, CollapsesTheFramingCodesADriverCallerCannotSeparate) {
     // All four framing errors use hub reset as recovery.
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::BAD_HEADER), Error::PROTOCOL);
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::CARGO_TOO_LARGE), Error::PROTOCOL);
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::REASSEMBLY_DROP), Error::PROTOCOL);
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::PROTOCOL), Error::PROTOCOL);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::BAD_HEADER), Error::PROTOCOL);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::CARGO_TOO_LARGE), Error::PROTOCOL);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::REASSEMBLY_DROP), Error::PROTOCOL);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::PROTOCOL), Error::PROTOCOL);
 
     // Both capacity codes are "retry once something drains" (BR-2).
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::QUEUE_FULL), Error::NO_ROOM);
-    EXPECT_EQ(from_sh2(pico_sh2::Sh2Error::TABLE_FULL), Error::NO_ROOM);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::QUEUE_FULL), Error::NO_ROOM);
+    EXPECT_EQ(from_sh2(sh2::Sh2Error::TABLE_FULL), Error::NO_ROOM);
 }
 
 TEST(Bno085Error, SuccessIsZeroSoResultOkRestsOnIt) {
@@ -132,7 +132,7 @@ TEST(Bno085, StartupReachesReady) {
     Bno085 driver(hub);
     EXPECT_FALSE(driver.ready());
     drive_to_ready(hub, driver);
-    EXPECT_EQ(driver.state(), pico_sh2::SessionState::READY);
+    EXPECT_EQ(driver.state(), sh2::SessionState::READY);
     EXPECT_FALSE(driver.faulted());
 }
 
@@ -149,8 +149,7 @@ TEST(Bno085, StartupDeadlineFaultsWithDistinctPhase) {
     driver.service();
     EXPECT_TRUE(driver.faulted());
     EXPECT_EQ(driver.fault(), Error::TIMEOUT);
-    EXPECT_EQ(driver.startup_phase(),
-              pico_sh2::StartupPhase::WAIT_ADVERTISEMENT);
+    EXPECT_EQ(driver.startup_phase(), sh2::StartupPhase::WAIT_ADVERTISEMENT);
 }
 
 // The two later phases fault the same way, each recording its phase (TR-1).
@@ -173,16 +172,15 @@ TEST(Bno085, LaterStartupDeadlinesFaultWithTheirOwnPhase) {
         EXPECT_TRUE(driver.faulted());
         EXPECT_EQ(driver.fault(), Error::TIMEOUT);
         EXPECT_EQ(driver.startup_phase(),
-                  initialize_phase
-                      ? pico_sh2::StartupPhase::WAIT_INITIALIZE
-                      : pico_sh2::StartupPhase::WAIT_RESET_COMPLETE);
+                  initialize_phase ? sh2::StartupPhase::WAIT_INITIALIZE
+                                   : sh2::StartupPhase::WAIT_RESET_COMPLETE);
     }
 }
 
 // A transport reporting no data is never read (HR-1).
 // Device observations cannot distinguish a blind read of a present hub from
 // silence.
-class CountingTransport final : public pico_sh2::IHalTransport {
+class CountingTransport final : public sh2::IHalTransport {
    public:
     explicit CountingTransport(FakeHub& inner) : inner_(&inner) {}
 
@@ -190,13 +188,13 @@ class CountingTransport final : public pico_sh2::IHalTransport {
 
     bool data_ready() override { return inner_->data_ready(); }
 
-    pico_sh2::Result<pico_sh2::ReceivedTransfer> read_transfer(
+    sh2::Result<sh2::ReceivedTransfer> read_transfer(
         std::span<std::uint8_t> dst) override {
         ++reads_;
         return inner_->read_transfer(dst);
     }
 
-    pico_sh2::Result<void> write_transfer(
+    sh2::Result<void> write_transfer(
         std::span<const std::uint8_t> frame) override {
         return inner_->write_transfer(frame);
     }
@@ -263,8 +261,7 @@ TEST(Bno085, EnableDefersWhenTheQueueIsFull) {
     drive_to_ready(hub, driver);
 
     Bno085::EnableState last = Bno085::EnableState::APPLIED;
-    for (std::size_t i = 0; i < pico_sh2::ActiveProfile::TX_QUEUE_DEPTH + 1;
-         ++i) {
+    for (std::size_t i = 0; i < sh2::ActiveProfile::TX_QUEUE_DEPTH + 1; ++i) {
         auto result = driver.enable_sensor(
             static_cast<SensorId>(0x01 + static_cast<std::uint8_t>(i)),
             {.report_interval_us = 10'000});
@@ -274,8 +271,7 @@ TEST(Bno085, EnableDefersWhenTheQueueIsFull) {
     EXPECT_EQ(last, Bno085::EnableState::DEFERRED);
 
     const auto deferred = static_cast<SensorId>(
-        0x01 +
-        static_cast<std::uint8_t>(pico_sh2::ActiveProfile::TX_QUEUE_DEPTH));
+        0x01 + static_cast<std::uint8_t>(sh2::ActiveProfile::TX_QUEUE_DEPTH));
     for (int i = 0; i < 4; ++i) {
         driver.service();
     }
@@ -309,7 +305,7 @@ TEST(Bno085, SensorEnabledWhileReadyIsSentImmediately) {
     driver.service();  // flush the enqueued Set Feature
     EXPECT_EQ(count_set_feature(hub, SensorId::ACCELEROMETER), 1);
 
-    const pico_sh2::FeatureConfig* cfg =
+    const sh2::FeatureConfig* cfg =
         driver.desired_config(SensorId::ACCELEROMETER);
     ASSERT_NE(cfg, nullptr);
     EXPECT_EQ(cfg->report_interval_us, 5'000U);
@@ -345,7 +341,7 @@ TEST(Bno085, DisableDropsDesireAndSendsZeroInterval) {
     const auto& writes = hub.writes();
     ASSERT_FALSE(writes.empty());
     const auto& last = writes.back();
-    EXPECT_EQ(write_report_id(last), pico_sh2::SET_FEATURE_COMMAND);
+    EXPECT_EQ(write_report_id(last), sh2::SET_FEATURE_COMMAND);
     EXPECT_EQ(last.frame.at(5), static_cast<std::uint8_t>(SensorId::GRAVITY));
     // report_interval_us is 4 LE bytes at payload offset 5 (frame offset 9).
     EXPECT_EQ(last.frame.at(9), 0U);
@@ -368,7 +364,7 @@ TEST(Bno085, DisablingAnUnknownSensorIsANoOp) {
 // Fill the queue without servicing it, then enable one more sensor (BR-2).
 // first_id avoids existing IDs. Return the final sensor's ID.
 std::uint8_t fill_tx_queue(Bno085& driver, std::uint8_t first_id) {
-    const std::size_t depth = pico_sh2::ActiveProfile::TX_QUEUE_DEPTH;
+    const std::size_t depth = sh2::ActiveProfile::TX_QUEUE_DEPTH;
     std::uint8_t overflowed = first_id;
     for (std::size_t i = 0; i <= depth; ++i) {
         auto id = static_cast<std::uint8_t>(first_id + i);
@@ -504,7 +500,7 @@ TEST(Bno085, ReEnablesDesiredSensorsAfterAnUnacknowledgedRead) {
     // A commanded reset can leave a signalled read unanswered. The driver
     // must not fault while recovering from the absent hub.
     hub.queue_transfer(frame(3, 0, {}), 0);
-    hub.fail_next_read(pico_sh2::Sh2Error::BUS_ERROR);
+    hub.fail_next_read(sh2::Sh2Error::BUS_ERROR);
     driver.service();
     EXPECT_FALSE(driver.ready());
     EXPECT_FALSE(driver.faulted());
@@ -535,8 +531,8 @@ TEST(Bno085, SaveDcdEmitsCommandRequest) {
     ASSERT_TRUE(driver.save_dcd().ok());
     driver.service();  // flush the enqueued command request
     const auto& last = hub.writes().back();
-    EXPECT_EQ(write_report_id(last), pico_sh2::COMMAND_REQUEST_REPORT);
-    EXPECT_EQ(last.frame.at(6), pico_sh2::command::SAVE_DCD);  // cmd byte
+    EXPECT_EQ(write_report_id(last), sh2::COMMAND_REQUEST_REPORT);
+    EXPECT_EQ(last.frame.at(6), sh2::command::SAVE_DCD);  // cmd byte
 }
 
 // 1000-3625 6.4.7.1, Figure 59: P0 zero enables periodic DCD save.
@@ -548,7 +544,7 @@ TEST(Bno085, PeriodicDcdSaveSendsTheManualsEncoding) {
         ASSERT_TRUE(driver.set_periodic_dcd(enable).ok());
         driver.service();
         const auto& last = hub.writes().back();
-        EXPECT_EQ(write_report_id(last), pico_sh2::COMMAND_REQUEST_REPORT);
+        EXPECT_EQ(write_report_id(last), sh2::COMMAND_REQUEST_REPORT);
         EXPECT_EQ(last.frame.at(7), enable ? 0x00U : 0x01U);
     }
 }
@@ -625,8 +621,8 @@ TEST(Bno085, TareNowEmitsCommandWithParams) {
             .ok());
     driver.service();  // flush the enqueued command request
     const auto& last = hub.writes().back();
-    EXPECT_EQ(write_report_id(last), pico_sh2::COMMAND_REQUEST_REPORT);
-    EXPECT_EQ(last.frame.at(6), pico_sh2::command::TARE);  // cmd byte
+    EXPECT_EQ(write_report_id(last), sh2::COMMAND_REQUEST_REPORT);
+    EXPECT_EQ(last.frame.at(6), sh2::command::TARE);  // cmd byte
     // Parameters follow the SHTP header and 0xF2, sequence and command bytes.
     EXPECT_EQ(last.frame.at(7), 0x00U);  // P0 = subcommand tare-now
     EXPECT_EQ(last.frame.at(8), 0x07U);  // P1 = axis bitmap
@@ -640,9 +636,9 @@ TEST(Bno085, PersistTareSendsSubcommandOne) {
     ASSERT_TRUE(driver.persist_tare().ok());
     driver.service();  // flush the enqueued command request
     const auto& last = hub.writes().back();
-    EXPECT_EQ(write_report_id(last), pico_sh2::COMMAND_REQUEST_REPORT);
-    EXPECT_EQ(last.frame.at(6), pico_sh2::command::TARE);  // cmd byte
-    EXPECT_EQ(last.frame.at(7), 0x01U);  // P0 = subcommand persist
+    EXPECT_EQ(write_report_id(last), sh2::COMMAND_REQUEST_REPORT);
+    EXPECT_EQ(last.frame.at(6), sh2::command::TARE);  // cmd byte
+    EXPECT_EQ(last.frame.at(7), 0x01U);               // P0 = subcommand persist
 }
 
 TEST(Bno085, OnlyOneCommandOutstanding) {
@@ -786,7 +782,7 @@ TEST(Bno085, SensorOptionsBecomeTheFeatureFlags) {
 
     Bno085::SensorOptions wake;
     wake.wake = true;
-    EXPECT_EQ(wake.flags(), pico_sh2::feature_flag::WAKE);
+    EXPECT_EQ(wake.flags(), sh2::feature_flag::WAKE);
 
     Bno085::SensorOptions everything;
     everything.wake = true;
@@ -794,12 +790,12 @@ TEST(Bno085, SensorOptionsBecomeTheFeatureFlags) {
     everything.change_sensitivity_enabled = true;
     everything.change_sensitivity_relative = true;
     EXPECT_EQ(everything.flags(),
-              static_cast<unsigned>(pico_sh2::feature_flag::WAKE) |
-                  static_cast<unsigned>(pico_sh2::feature_flag::ALWAYS_ON) |
+              static_cast<unsigned>(sh2::feature_flag::WAKE) |
+                  static_cast<unsigned>(sh2::feature_flag::ALWAYS_ON) |
                   static_cast<unsigned>(
-                      pico_sh2::feature_flag::CHANGE_SENSITIVITY_ENABLED) |
+                      sh2::feature_flag::CHANGE_SENSITIVITY_ENABLED) |
                   static_cast<unsigned>(
-                      pico_sh2::feature_flag::CHANGE_SENSITIVITY_RELATIVE));
+                      sh2::feature_flag::CHANGE_SENSITIVITY_RELATIVE));
 }
 
 TEST(Bno085, WakeOptionReachesTheHubInTheSetFeature) {
@@ -817,17 +813,16 @@ TEST(Bno085, WakeOptionReachesTheHubInTheSetFeature) {
     bool found = false;
     for (const auto& write : hub.writes()) {
         const auto& frame = write.frame;
-        if (frame.size() < pico_sh2::shtp::HEADER_SIZE + 17) {
+        if (frame.size() < sh2::shtp::HEADER_SIZE + 17) {
             continue;
         }
-        const std::uint8_t* body = frame.data() + pico_sh2::shtp::HEADER_SIZE;
-        if (body[0] != pico_sh2::SET_FEATURE_COMMAND ||
+        const std::uint8_t* body = frame.data() + sh2::shtp::HEADER_SIZE;
+        if (body[0] != sh2::SET_FEATURE_COMMAND ||
             body[1] != static_cast<std::uint8_t>(SensorId::ACCELEROMETER)) {
             continue;
         }
         found = true;
-        EXPECT_EQ(body[2] & pico_sh2::feature_flag::WAKE,
-                  pico_sh2::feature_flag::WAKE);
+        EXPECT_EQ(body[2] & sh2::feature_flag::WAKE, sh2::feature_flag::WAKE);
         EXPECT_EQ(body[5], 0x10U);  // 10000 us, LSB first
         EXPECT_EQ(body[6], 0x27U);
     }

@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "pico_bno085/hal/split_read.hpp"
-#include "pico_sh2/shtp/channels.hpp"
+#include "sh2/shtp/channels.hpp"
 
 namespace {
 
@@ -22,7 +22,7 @@ void require(bool held) {
 
 /// The continuation flag as it sits in the length field's high byte.
 constexpr auto CONTINUATION_IN_MSB = static_cast<std::uint8_t>(
-    static_cast<unsigned>(pico_sh2::shtp::CONTINUATION_MASK) >> 8U);
+    static_cast<unsigned>(sh2::shtp::CONTINUATION_MASK) >> 8U);
 
 /// Check what compensation may and may not change.
 /// \param followed_incomplete whether the continuation flag is the hub's own
@@ -32,7 +32,7 @@ constexpr auto CONTINUATION_IN_MSB = static_cast<std::uint8_t>(
 void check_cargo(std::span<const std::uint8_t> before,
                  std::span<const std::uint8_t> after, bool followed_incomplete,
                  std::uint8_t channel, bool first_since_absence) {
-    if (before.size() < pico_sh2::shtp::HEADER_SIZE) {
+    if (before.size() < sh2::shtp::HEADER_SIZE) {
         // A short transfer contains no fields compensation can change.
         require(std::ranges::equal(before, after));
         return;
@@ -61,7 +61,7 @@ void check_cargo(std::span<const std::uint8_t> before,
     }
 
     const auto sequence = pico_bno085::hal::HEADER_SEQUENCE;
-    if (channel >= pico_sh2::shtp::MAX_TRACKED_CHANNELS) {
+    if (channel >= sh2::shtp::MAX_TRACKED_CHANNELS) {
         require(before[sequence] == after[sequence]);
     } else if (first_since_absence) {
         // The first cargo after absence consumes one peek, regardless of idle
@@ -79,7 +79,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data,
                                       std::size_t size) {
     SplitReadCompensator compensator;
     std::vector<std::uint8_t> buffer(data, data + size);
-    std::array<bool, pico_sh2::shtp::MAX_TRACKED_CHANNELS> seen{};
+    std::array<bool, sh2::shtp::MAX_TRACKED_CHANNELS> seen{};
 
     std::size_t offset = 0;
     while (offset < buffer.size()) {
@@ -111,15 +111,14 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data,
                 const std::vector<std::uint8_t> before(transfer.begin(),
                                                        transfer.end());
                 const bool followed_incomplete = compensator.cargo_incomplete();
-                const bool tracked =
-                    channel < pico_sh2::shtp::MAX_TRACKED_CHANNELS;
+                const bool tracked = channel < sh2::shtp::MAX_TRACKED_CHANNELS;
                 const bool first_since_absence = tracked && !seen[channel];
 
                 compensator.on_cargo(transfer, channel, truncated);
 
                 check_cargo(before, transfer, followed_incomplete, channel,
                             first_since_absence);
-                if (tracked && len >= pico_sh2::shtp::HEADER_SIZE) {
+                if (tracked && len >= sh2::shtp::HEADER_SIZE) {
                     seen[channel] = true;
                 }
                 offset += len;

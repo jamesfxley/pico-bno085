@@ -17,24 +17,24 @@ house_cxx_add_strict_target(pico_bno085_strict
     LANGUAGES CXX
 )
 
-# The profile selects pico-sh2 buffer and sensor capacities.
+# The profile selects sh2 buffer and sensor capacities.
 pico_family_declare_profile(PICO_BNO085 NAME PROFILE
     DEFAULT default VALUES default large
     DOC "pico-bno085 sizing profile")
 
 # FORCE keeps driver and protocol capacities aligned. Warn before overriding
-# a conflicting explicit pico-sh2 profile.
-if(DEFINED CACHE{PICO_SH2_PROFILE}
-   AND NOT "$CACHE{PICO_SH2_PROFILE}" STREQUAL "${PICO_BNO085_PROFILE}")
+# a conflicting explicit sh2 profile.
+if(DEFINED CACHE{SH2_PROFILE}
+   AND NOT "$CACHE{SH2_PROFILE}" STREQUAL "${PICO_BNO085_PROFILE}")
     message(WARNING
-        "PICO_SH2_PROFILE was set to '$CACHE{PICO_SH2_PROFILE}' but is "
+        "SH2_PROFILE was set to '$CACHE{SH2_PROFILE}' but is "
         "forced to '${PICO_BNO085_PROFILE}' by PICO_BNO085_PROFILE: this "
-        "project sizes pico-sh2 from its own profile. Set PICO_BNO085_PROFILE "
+        "project sizes sh2 from its own profile. Set PICO_BNO085_PROFILE "
         "instead.")
 endif()
 
-set(PICO_SH2_PROFILE "${PICO_BNO085_PROFILE}" CACHE STRING
-    "pico-sh2 sizing profile" FORCE)
+set(SH2_PROFILE "${PICO_BNO085_PROFILE}" CACHE STRING
+    "sh2 sizing profile" FORCE)
 
 # Enable sanitizers before creating targets so GoogleTest and library code
 # share instrumentation. Partial ASan container instrumentation can report
@@ -59,12 +59,12 @@ house_cxx_declare_install_option(PICO_BNO085)
 
 # Linked dependencies must also be exported. Set installation options before
 # fetching so dependency defaults cannot win.
-pico_family_propagate_install(PICO_BNO085 PICO_SH2 PICO_LOGGING EMB_UTIL)
+pico_family_propagate_install(PICO_BNO085 SH2 PICO_LOGGING EMB_UTIL)
 
 # Declare direct pins before population to resolve the dependency diamond.
-pico_family_dependency(pico_sh2
-    REPOSITORY https://github.com/jamesfxley/pico-sh2.git
-    REVISION 53b97ec16fe9db270dc890d34d5d08c74c18339a)
+pico_family_dependency(sh2
+    REPOSITORY https://github.com/jamesfxley/sh2.git
+    REVISION 20c7058bea9870b242bb3deeb019f19be5702072)
 pico_family_dependency(pico_logging
     REPOSITORY https://github.com/jamesfxley/pico-logging.git
     REVISION 19cd71de9a07ed4262ec4a686ecc522ffeb7be95)
@@ -75,7 +75,7 @@ pico_family_dependency(emb_util
     REPOSITORY https://github.com/jamesfxley/emb-util.git
     REVISION 196bd9863c59d186e8c004070183df3ba548b642)
 
-pico_family_make_available(pico_sh2 pico_logging emb_util)
+pico_family_make_available(sh2 pico_logging emb_util)
 
 add_subdirectory(src)
 
@@ -114,6 +114,6 @@ if(PICO_BNO085_ENABLE_INSTALL)
         CONFIG_SNIPPET "${PICO_BNO085_SDK_CONFIG}"
         NAMESPACE pico_bno085
         TARGETS ${PICO_BNO085_EXPORT_TARGETS}
-        DEPENDS pico_sh2 pico_logging emb_util
+        DEPENDS sh2 pico_logging emb_util
     )
 endif()

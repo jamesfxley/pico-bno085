@@ -11,8 +11,8 @@
 #include <span>
 #include <vector>
 
-#include "pico_sh2/sh2/hal_transport.hpp"
-#include "pico_sh2/util/result.hpp"
+#include "sh2/sh2/hal_transport.hpp"
+#include "sh2/util/result.hpp"
 
 namespace {
 
@@ -23,11 +23,11 @@ using pico_bno085::testing::TracingTransport;
 
 // Scripted transport for decorator tests. final prevents further derivation
 // from exposing the base's protected non-virtual destructor.
-class FakeTransport final : public pico_sh2::IHalTransport {
+class FakeTransport final : public sh2::IHalTransport {
    public:
     std::vector<std::uint8_t> next_read;
-    pico_sh2::Sh2Error read_error = pico_sh2::Sh2Error::NONE;
-    pico_sh2::Sh2Error write_error = pico_sh2::Sh2Error::NONE;
+    sh2::Sh2Error read_error = sh2::Sh2Error::NONE;
+    sh2::Sh2Error write_error = sh2::Sh2Error::NONE;
     std::vector<std::uint8_t> last_write;
     bool reset_state = false;
 
@@ -37,22 +37,22 @@ class FakeTransport final : public pico_sh2::IHalTransport {
 
     void set_reset(bool asserted) override { reset_state = asserted; }
 
-    pico_sh2::Result<pico_sh2::ReceivedTransfer> read_transfer(
+    sh2::Result<sh2::ReceivedTransfer> read_transfer(
         std::span<std::uint8_t> dst) override {
-        if (read_error != pico_sh2::Sh2Error::NONE) {
+        if (read_error != sh2::Sh2Error::NONE) {
             return read_error;
         }
         // Clamp the fake's length to the staging span so dst.first(n) stays
         // valid.
         const std::size_t served = std::min(next_read.size(), dst.size());
         std::ranges::copy(std::span(next_read).first(served), dst.begin());
-        return pico_sh2::ReceivedTransfer{.length = served, .intn_edge_us = 42};
+        return sh2::ReceivedTransfer{.length = served, .intn_edge_us = 42};
     }
 
-    pico_sh2::Result<void> write_transfer(
+    sh2::Result<void> write_transfer(
         std::span<const std::uint8_t> frame) override {
         last_write.assign(frame.begin(), frame.end());
-        if (write_error != pico_sh2::Sh2Error::NONE) {
+        if (write_error != sh2::Sh2Error::NONE) {
             return write_error;
         }
         return {};
@@ -62,7 +62,7 @@ class FakeTransport final : public pico_sh2::IHalTransport {
 struct Capture {
     std::vector<TraceDirection> directions;
     std::vector<std::vector<std::uint8_t>> payloads;
-    std::vector<pico_sh2::Sh2Error> errors;
+    std::vector<sh2::Sh2Error> errors;
     std::vector<std::uint64_t> edges;
 
     void on_trace(const TraceRecord& record) {
@@ -121,9 +121,9 @@ TEST(TracingTransport, CopiesTheReadEdgeAndZerosWritesAndErrors) {
     std::array<std::uint8_t, 8> buf{};
     ASSERT_TRUE(tracer.read_transfer(buf).ok());
     ASSERT_TRUE(tracer.write_transfer(fake.next_read).ok());
-    fake.read_error = pico_sh2::Sh2Error::TIMEOUT;
+    fake.read_error = sh2::Sh2Error::TIMEOUT;
     EXPECT_FALSE(tracer.read_transfer(buf).ok());
-    fake.write_error = pico_sh2::Sh2Error::BUS_ERROR;
+    fake.write_error = sh2::Sh2Error::BUS_ERROR;
     EXPECT_FALSE(tracer.write_transfer(fake.next_read).ok());
     ASSERT_EQ(cap.edges.size(), 4U);
     EXPECT_EQ(cap.edges[0], 42U);
@@ -146,12 +146,12 @@ TEST(TracingTransport, ReportsTheBytesAReadActuallyMoved) {
     ASSERT_EQ(cap.payloads.size(), 1U);
     EXPECT_EQ(cap.directions[0], TraceDirection::READ);
     EXPECT_EQ(cap.payloads[0], fake.next_read);
-    EXPECT_EQ(cap.errors[0], pico_sh2::Sh2Error::NONE);
+    EXPECT_EQ(cap.errors[0], sh2::Sh2Error::NONE);
 }
 
 TEST(TracingTransport, ReportsAFailedReadAsAnErrorWithNoBytes) {
     FakeTransport fake;
-    fake.read_error = pico_sh2::Sh2Error::TIMEOUT;
+    fake.read_error = sh2::Sh2Error::TIMEOUT;
     Capture cap;
     TracingTransport tracer(fake);
     tracer.set_sink(cap.sink());
@@ -162,7 +162,7 @@ TEST(TracingTransport, ReportsAFailedReadAsAnErrorWithNoBytes) {
     EXPECT_FALSE(record.ok());
 
     ASSERT_EQ(cap.errors.size(), 1U);
-    EXPECT_EQ(cap.errors[0], pico_sh2::Sh2Error::TIMEOUT);
+    EXPECT_EQ(cap.errors[0], sh2::Sh2Error::TIMEOUT);
     EXPECT_TRUE(cap.payloads[0].empty());
 }
 
@@ -178,11 +178,11 @@ TEST(TracingTransport, ReportsWritesAndTheirOutcome) {
     ASSERT_EQ(cap.directions.size(), 1U);
     EXPECT_EQ(cap.directions[0], TraceDirection::WRITE);
     EXPECT_EQ(cap.payloads[0], frame);
-    EXPECT_EQ(cap.errors[0], pico_sh2::Sh2Error::NONE);
+    EXPECT_EQ(cap.errors[0], sh2::Sh2Error::NONE);
 
-    fake.write_error = pico_sh2::Sh2Error::BUS_ERROR;
+    fake.write_error = sh2::Sh2Error::BUS_ERROR;
     EXPECT_FALSE(tracer.write_transfer(frame).ok());
-    EXPECT_EQ(cap.errors[1], pico_sh2::Sh2Error::BUS_ERROR);
+    EXPECT_EQ(cap.errors[1], sh2::Sh2Error::BUS_ERROR);
     // Tracing leaves frame delivery unchanged.
     EXPECT_EQ(fake.last_write, frame);
 }

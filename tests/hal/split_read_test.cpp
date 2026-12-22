@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "pico_sh2/shtp/channels.hpp"
+#include "sh2/shtp/channels.hpp"
 
 namespace {
 
@@ -22,7 +22,7 @@ using pico_bno085::hal::TransferOutcome;
 std::vector<std::uint8_t> reoffered(std::uint16_t length, std::uint8_t channel,
                                     std::uint8_t sequence) {
     const auto field =
-        static_cast<std::uint16_t>(length | pico_sh2::shtp::CONTINUATION_MASK);
+        static_cast<std::uint16_t>(length | sh2::shtp::CONTINUATION_MASK);
     return {static_cast<std::uint8_t>(static_cast<unsigned>(field) & 0xFFU),
             static_cast<std::uint8_t>(static_cast<unsigned>(field) >> 8U),
             channel, sequence};

@@ -9,8 +9,8 @@
 #include <span>
 
 #include "emb_util/result/callback.hpp"
-#include "pico_sh2/sh2/hal_transport.hpp"
-#include "pico_sh2/util/result.hpp"
+#include "sh2/sh2/hal_transport.hpp"
+#include "sh2/util/result.hpp"
 
 namespace pico_bno085::testing {
 
@@ -29,7 +29,7 @@ struct TraceRecord {
     /// call. A sink retaining data must copy the bytes.
     std::span<const std::uint8_t> bytes;
     /// The transfer's error, or NONE.
-    pico_sh2::Sh2Error error = pico_sh2::Sh2Error::NONE;
+    sh2::Sh2Error error = sh2::Sh2Error::NONE;
     /// Successful read's HINTN edge in microseconds. Zero on writes and errors.
     std::uint64_t intn_edge_us = 0;
 };
@@ -38,17 +38,16 @@ struct TraceRecord {
 using TraceSink = emb_util::Callback<void(const TraceRecord&)>;
 
 /// Wraps another transport and reports every transfer to a sink.
-class TracingTransport final : public pico_sh2::IHalTransport {
+class TracingTransport final : public sh2::IHalTransport {
    public:
     /// \param inner the transport to decorate. It must outlive this object.
-    explicit TracingTransport(pico_sh2::IHalTransport& inner)
-        : inner_(&inner) {}
+    explicit TracingTransport(sh2::IHalTransport& inner) : inner_(&inner) {}
 
     /// Set where traced transfers are reported.
     void set_sink(TraceSink sink) { sink_ = sink; }
 
     /// Select a different transport.
-    void set_inner(pico_sh2::IHalTransport& inner) { inner_ = &inner; }
+    void set_inner(sh2::IHalTransport& inner) { inner_ = &inner; }
 
     /// Enable or disable tracing. Initially off.
     void set_tracing(bool on) { tracing_ = on; }
@@ -61,7 +60,7 @@ class TracingTransport final : public pico_sh2::IHalTransport {
 
     /// Read and trace through the inner transport.
     /// \return the inner transport's result unchanged.
-    pico_sh2::Result<pico_sh2::ReceivedTransfer> read_transfer(
+    sh2::Result<sh2::ReceivedTransfer> read_transfer(
         std::span<std::uint8_t> dst) override {
         auto result = inner_->read_transfer(dst);
         if (tracing_ && sink_) {
@@ -80,15 +79,14 @@ class TracingTransport final : public pico_sh2::IHalTransport {
 
     /// Write and trace through the inner transport.
     /// \return the inner transport's result unchanged.
-    pico_sh2::Result<void> write_transfer(
+    sh2::Result<void> write_transfer(
         std::span<const std::uint8_t> frame) override {
         auto result = inner_->write_transfer(frame);
         if (tracing_ && sink_) {
             TraceRecord record;
             record.direction = TraceDirection::WRITE;
             record.bytes = frame;
-            record.error =
-                result.ok() ? pico_sh2::Sh2Error::NONE : result.error();
+            record.error = result.ok() ? sh2::Sh2Error::NONE : result.error();
             sink_(record);
         }
         return result;
@@ -101,7 +99,7 @@ class TracingTransport final : public pico_sh2::IHalTransport {
     void set_reset(bool asserted) override { inner_->set_reset(asserted); }
 
    private:
-    pico_sh2::IHalTransport* inner_;
+    sh2::IHalTransport* inner_;
     TraceSink sink_;
     bool tracing_ = false;
 };

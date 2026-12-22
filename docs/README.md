@@ -25,7 +25,7 @@ names the evidence that establishes each requirement.
 
 Electrical and timing claims cite CEVA 1000-3927, *BNO08X Datasheet*, v1.17.
 The manual is obtained from CEVA and is not redistributed. Citations name the
-document and section. pico-sh2 cites its SH-2 and SHTP sources the same way.
+document and section. sh2 cites its SH-2 and SHTP sources the same way.
 
 ## The API reference
 

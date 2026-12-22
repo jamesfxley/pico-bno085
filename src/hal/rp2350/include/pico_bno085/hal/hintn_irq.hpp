@@ -7,7 +7,7 @@
 #include <cstdint>
 
 #include "pico_bno085/hal/edge_latch.hpp"
-#include "pico_sh2/util/result.hpp"
+#include "sh2/util/result.hpp"
 
 namespace pico_bno085::hal {
 
@@ -31,7 +31,7 @@ class HintnLatch {
     /// bank state.
     /// \return INVALID_ARGUMENT if pin is outside bank 0, TABLE_FULL if no
     /// dispatch slot is available. Enables the GPIO bank on success.
-    pico_sh2::Result<void> begin(std::uint32_t pin);
+    sh2::Result<void> begin(std::uint32_t pin);
 
     /// Release the registration, preserving the GPIO bank's enabled state.
     /// Safe before begin().

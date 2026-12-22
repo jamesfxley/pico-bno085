@@ -16,5 +16,5 @@ target_include_directories(pico_bno085_testing INTERFACE
 
 target_compile_features(pico_bno085_testing INTERFACE cxx_std_20)
 
-# The transport interface is declared by pico-sh2.
-target_link_libraries(pico_bno085_testing INTERFACE pico_sh2::sh2)
+# The transport interface is declared by sh2.
+target_link_libraries(pico_bno085_testing INTERFACE sh2::sh2)

@@ -2,7 +2,7 @@
 #pragma once
 
 /// \file bno085.hpp
-/// Device policy over pico_sh2::Session: reset recovery, sensor capacity and
+/// Device policy over sh2::Session: reset recovery, sensor capacity and
 /// counters (AR-3, BR-1, OR-1). Transport calls run in begin() or service().
 
 #include <cstddef>
@@ -11,20 +11,20 @@
 
 #include "emb_util/containers/flat_map.hpp"
 #include "emb_util/result/result.hpp"
-#include "pico_sh2/reports/decoders.hpp"
-#include "pico_sh2/reports/sensor_id.hpp"
-#include "pico_sh2/sh2/feature.hpp"
-#include "pico_sh2/sh2/hal_transport.hpp"
-#include "pico_sh2/sh2/profile.hpp"
-#include "pico_sh2/sh2/session.hpp"
-#include "pico_sh2/sh2/session_timing.hpp"
-#include "pico_sh2/sh2/startup_phase.hpp"
-#include "pico_sh2/shtp/channels.hpp"
-#include "pico_sh2/util/result.hpp"
+#include "sh2/reports/decoders.hpp"
+#include "sh2/reports/sensor_id.hpp"
+#include "sh2/sh2/feature.hpp"
+#include "sh2/sh2/hal_transport.hpp"
+#include "sh2/sh2/profile.hpp"
+#include "sh2/sh2/session.hpp"
+#include "sh2/sh2/session_timing.hpp"
+#include "sh2/sh2/startup_phase.hpp"
+#include "sh2/shtp/channels.hpp"
+#include "sh2/util/result.hpp"
 
 namespace pico_bno085 {
 
-/// Driver errors, mapped from pico-sh2 by from_sh2() (AR-4).
+/// Driver errors, mapped from sh2 by from_sh2() (AR-4).
 enum class Error : std::uint8_t {
     /// Success. Zero, which is what Result::ok() compares against.
     NONE = 0,
@@ -55,39 +55,39 @@ template <typename T>
 using Result = emb_util::Result<T, Error>;
 
 /// Map a protocol error to a driver error.
-constexpr Error from_sh2(pico_sh2::Sh2Error error) {
+constexpr Error from_sh2(sh2::Sh2Error error) {
     switch (error) {
-        case pico_sh2::Sh2Error::NONE:
+        case sh2::Sh2Error::NONE:
             return Error::NONE;
-        case pico_sh2::Sh2Error::BUS_ERROR:
+        case sh2::Sh2Error::BUS_ERROR:
             return Error::BUS_ERROR;
-        case pico_sh2::Sh2Error::TIMEOUT:
+        case sh2::Sh2Error::TIMEOUT:
             return Error::TIMEOUT;
-        case pico_sh2::Sh2Error::NOT_READY:
-        case pico_sh2::Sh2Error::HUB_RESET:
+        case sh2::Sh2Error::NOT_READY:
+        case sh2::Sh2Error::HUB_RESET:
             return Error::NOT_READY;
-        case pico_sh2::Sh2Error::BAD_HEADER:
-        case pico_sh2::Sh2Error::CARGO_TOO_LARGE:
-        case pico_sh2::Sh2Error::REASSEMBLY_DROP:
-        case pico_sh2::Sh2Error::PROTOCOL:
+        case sh2::Sh2Error::BAD_HEADER:
+        case sh2::Sh2Error::CARGO_TOO_LARGE:
+        case sh2::Sh2Error::REASSEMBLY_DROP:
+        case sh2::Sh2Error::PROTOCOL:
             return Error::PROTOCOL;
-        case pico_sh2::Sh2Error::BUSY:
+        case sh2::Sh2Error::BUSY:
             return Error::BUSY;
-        case pico_sh2::Sh2Error::QUEUE_FULL:
-        case pico_sh2::Sh2Error::TABLE_FULL:
+        case sh2::Sh2Error::QUEUE_FULL:
+        case sh2::Sh2Error::TABLE_FULL:
             return Error::NO_ROOM;
-        case pico_sh2::Sh2Error::UNSUPPORTED:
+        case sh2::Sh2Error::UNSUPPORTED:
             return Error::UNSUPPORTED;
-        case pico_sh2::Sh2Error::INVALID_ARGUMENT:
+        case sh2::Sh2Error::INVALID_ARGUMENT:
             return Error::INVALID_ARGUMENT;
     }
-    // No default: a new pico-sh2 enumerator fails -Wswitch under -Werror
+    // No default: a new sh2 enumerator fails -Wswitch under -Werror
     // (AR-4). The return handles values outside the enumeration.
     return Error::PROTOCOL;
 }
 
 /// Map a valueless protocol result to a driver result.
-constexpr Result<void> from_sh2(const pico_sh2::Result<void>& result) {
+constexpr Result<void> from_sh2(const sh2::Result<void>& result) {
     if (result.ok()) {
         return {};
     }
@@ -110,7 +110,7 @@ inline constexpr std::uint64_t BNO085_TRANSACTION_TIMEOUT_US = 500'000;
 /// \}
 
 /// The session timing this part needs, from the constants above.
-constexpr pico_sh2::SessionTiming bno085_timing() {
+constexpr sh2::SessionTiming bno085_timing() {
     return {
         .reset_hold_us = BNO085_RESET_HOLD_US,
         .boot_delay_us = BNO085_BOOT_DELAY_US,
@@ -126,21 +126,19 @@ constexpr pico_sh2::SessionTiming bno085_timing() {
 inline constexpr std::uint8_t BNO085_CHANNEL_BASE = 1;
 
 /// The seeded channel map for this part.
-constexpr pico_sh2::shtp::ChannelMap bno085_channels() {
-    pico_sh2::shtp::ChannelMap map;
-    map.seed(pico_sh2::shtp::ChannelRole::DEVICE, BNO085_CHANNEL_BASE);
-    map.seed(pico_sh2::shtp::ChannelRole::CONTROL, BNO085_CHANNEL_BASE + 1);
-    map.seed(pico_sh2::shtp::ChannelRole::INPUT_NORMAL,
-             BNO085_CHANNEL_BASE + 2);
-    map.seed(pico_sh2::shtp::ChannelRole::INPUT_WAKE, BNO085_CHANNEL_BASE + 3);
-    map.seed(pico_sh2::shtp::ChannelRole::INPUT_GYRO_RV,
-             BNO085_CHANNEL_BASE + 4);
+constexpr sh2::shtp::ChannelMap bno085_channels() {
+    sh2::shtp::ChannelMap map;
+    map.seed(sh2::shtp::ChannelRole::DEVICE, BNO085_CHANNEL_BASE);
+    map.seed(sh2::shtp::ChannelRole::CONTROL, BNO085_CHANNEL_BASE + 1);
+    map.seed(sh2::shtp::ChannelRole::INPUT_NORMAL, BNO085_CHANNEL_BASE + 2);
+    map.seed(sh2::shtp::ChannelRole::INPUT_WAKE, BNO085_CHANNEL_BASE + 3);
+    map.seed(sh2::shtp::ChannelRole::INPUT_GYRO_RV, BNO085_CHANNEL_BASE + 4);
     return map;
 }
 
 /// Enabled-sensor capacity from the session's active profile (BR-1).
 inline constexpr std::size_t MAX_ENABLED_SENSORS =
-    pico_sh2::ActiveProfile::MAX_ENABLED_SENSORS;
+    sh2::ActiveProfile::MAX_ENABLED_SENSORS;
 
 /// Counters owned by the driver (OR-1).
 struct Stats {
@@ -160,11 +158,11 @@ struct Stats {
     std::uint32_t diag_events = 0;
 };
 
-/// The BNO085 driver: a pico_sh2::Session plus this part's device policy.
+/// The BNO085 driver: an sh2::Session plus this part's device policy.
 class Bno085 {
    public:
     /// \param hal the transport to drive. It must outlive this object.
-    explicit Bno085(pico_sh2::IHalTransport& hal);
+    explicit Bno085(sh2::IHalTransport& hal);
 
     /// \name Copy and move
     /// The session sinks retain this object's address.
@@ -189,9 +187,7 @@ class Bno085 {
     [[nodiscard]] bool ready() const { return session_.ready(); }
 
     /// The session's current state.
-    [[nodiscard]] pico_sh2::SessionState state() const {
-        return session_.state();
-    }
+    [[nodiscard]] sh2::SessionState state() const { return session_.state(); }
 
     /// Whether the session has faulted.
     [[nodiscard]] bool faulted() const { return session_.faulted(); }
@@ -200,12 +196,12 @@ class Bno085 {
     [[nodiscard]] Error fault() const { return from_sh2(session_.fault()); }
 
     /// The current startup phase, or the phase where the session faulted.
-    [[nodiscard]] pico_sh2::StartupPhase startup_phase() const {
+    [[nodiscard]] sh2::StartupPhase startup_phase() const {
         return session_.startup_phase();
     }
 
     /// Set where decoded sensor events are delivered. Forwarded to the session.
-    void set_event_sink(pico_sh2::reports::EventSink sink) {
+    void set_event_sink(sh2::reports::EventSink sink) {
         session_.set_event_sink(sink);
     }
 
@@ -232,16 +228,16 @@ class Bno085 {
         [[nodiscard]] std::uint8_t flags() const {
             std::uint8_t out = 0;
             if (change_sensitivity_relative) {
-                out |= pico_sh2::feature_flag::CHANGE_SENSITIVITY_RELATIVE;
+                out |= sh2::feature_flag::CHANGE_SENSITIVITY_RELATIVE;
             }
             if (change_sensitivity_enabled) {
-                out |= pico_sh2::feature_flag::CHANGE_SENSITIVITY_ENABLED;
+                out |= sh2::feature_flag::CHANGE_SENSITIVITY_ENABLED;
             }
             if (wake) {
-                out |= pico_sh2::feature_flag::WAKE;
+                out |= sh2::feature_flag::WAKE;
             }
             if (always_on) {
-                out |= pico_sh2::feature_flag::ALWAYS_ON;
+                out |= sh2::feature_flag::ALWAYS_ON;
             }
             return out;
         }
@@ -261,35 +257,35 @@ class Bno085 {
     /// \param options how it should run; zero report_interval_us disables.
     /// \return UNSUPPORTED for a new sensor beyond the cap. No sensor is
     /// evicted (BR-1).
-    Result<EnableState> enable_sensor(pico_sh2::reports::SensorId sensor,
+    Result<EnableState> enable_sensor(sh2::reports::SensorId sensor,
                                       const SensorOptions& options);
 
     /// Record and send a complete feature configuration.
-    Result<EnableState> enable_sensor(const pico_sh2::FeatureConfig& config);
+    Result<EnableState> enable_sensor(const sh2::FeatureConfig& config);
 
     /// Disable a sensor and remove its desired entry after acceptance when
     /// READY.
     /// \return Success, including when the sensor is absent.
     /// NO_ROOM keeps the entry for a retry.
-    Result<void> disable_sensor(pico_sh2::reports::SensorId sensor);
+    Result<void> disable_sensor(sh2::reports::SensorId sensor);
 
     /// Look up a desired configuration.
     /// \return nullptr if the sensor is not enabled.
-    [[nodiscard]] const pico_sh2::FeatureConfig* desired_config(
-        pico_sh2::reports::SensorId sensor) const;
+    [[nodiscard]] const sh2::FeatureConfig* desired_config(
+        sh2::reports::SensorId sensor) const;
 
     /// Sensors currently in the desired table.
     [[nodiscard]] std::size_t enabled_count() const { return desired_.size(); }
 
     /// Set where Flush Completed reports are delivered (1000-3625 §6.5.7).
-    void set_flush_sink(pico_sh2::Session::FlushSink sink) {
+    void set_flush_sink(sh2::Session::FlushSink sink) {
         session_.set_flush_sink(sink);
     }
 
     /// Request outstanding batched data now (1000-3625 §6.5.6).
     /// The hub can flush other sensors too. Each reports completion to the
     /// flush sink.
-    Result<void> flush(pico_sh2::reports::SensorId sensor) {
+    Result<void> flush(sh2::reports::SensorId sensor) {
         return from_sh2(session_.force_flush(sensor));
     }
 
@@ -336,7 +332,7 @@ class Bno085 {
     /// \{
 
     /// Set where command responses are delivered.
-    void set_command_sink(pico_sh2::Session::CommandSink sink) {
+    void set_command_sink(sh2::Session::CommandSink sink) {
         session_.set_command_sink(sink);
     }
 
@@ -395,25 +391,24 @@ class Bno085 {
     /// The policy counters this driver owns (OR-1).
     [[nodiscard]] Stats stats() const;
 
-    /// The session's protocol and framing counters, specified by pico-sh2's
+    /// The session's protocol and framing counters, specified by sh2's
     /// observability requirement. It is cited by name because OR is also this
     /// repository's prefix.
-    [[nodiscard]] const pico_sh2::SessionCounters& counters() const {
+    [[nodiscard]] const sh2::SessionCounters& counters() const {
         return session_.counters();
     }
 
     /// Read-only access to the session, for state the façade does not forward.
-    [[nodiscard]] const pico_sh2::Session& session() const { return session_; }
+    [[nodiscard]] const sh2::Session& session() const { return session_; }
 
    private:
-    pico_sh2::FeatureConfig* find_desired(pico_sh2::reports::SensorId sensor);
+    sh2::FeatureConfig* find_desired(sh2::reports::SensorId sensor);
 
     // Insert or update a configuration. Return nullptr for a new sensor
     // beyond the cap (BR-1).
-    pico_sh2::FeatureConfig* store_desired(
-        const pico_sh2::FeatureConfig& config);
+    sh2::FeatureConfig* store_desired(const sh2::FeatureConfig& config);
 
-    void erase_desired(pico_sh2::reports::SensorId sensor);
+    void erase_desired(sh2::reports::SensorId sensor);
 
     // Enqueue pending sensors in table order until the TX queue fills.
     // The next service() flushes the queue and resumes (BR-2).
@@ -423,19 +418,19 @@ class Bno085 {
     void schedule_reapply();
 
     void on_hub_reset();
-    void on_diag(pico_sh2::DiagEvent event);
+    void on_diag(sh2::DiagEvent event);
 
-    pico_sh2::Session session_;
+    sh2::Session session_;
 
     /// A desired configuration and its pending-send flag.
     struct Desired {
-        pico_sh2::FeatureConfig config{};
+        sh2::FeatureConfig config{};
         bool pending = false;
     };
 
     /// The desired-sensor table type.
-    using DesiredMap = emb_util::FlatMap<pico_sh2::reports::SensorId, Desired,
-                                         MAX_ENABLED_SENSORS>;
+    using DesiredMap =
+        emb_util::FlatMap<sh2::reports::SensorId, Desired, MAX_ENABLED_SENSORS>;
 
     DesiredMap desired_;
 

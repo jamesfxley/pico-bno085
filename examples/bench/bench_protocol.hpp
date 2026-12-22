@@ -21,8 +21,8 @@
 #include <variant>
 
 #include "pico_bno085/driver/bno085.hpp"
-#include "pico_sh2/reports/sensor_event.hpp"
-#include "pico_sh2/sh2/command.hpp"
+#include "sh2/reports/sensor_event.hpp"
+#include "sh2/sh2/command.hpp"
 
 namespace pico_bno085::bench {
 
@@ -166,8 +166,8 @@ class LineWriter {
 
 /// The tag of the line that carries a sample of this kind, or EVENT for a kind
 /// with no payload line (LP-5).
-constexpr LineTag payload_tag(pico_sh2::reports::EventKind kind) {
-    using pico_sh2::reports::EventKind;
+constexpr LineTag payload_tag(sh2::reports::EventKind kind) {
+    using sh2::reports::EventKind;
     switch (kind) {
         case EventKind::ROTATION:
             return LineTag::ROTATION;
@@ -205,14 +205,14 @@ class FieldList {
     }
 
     // Quaternion in the order w, i, j, k (LP-6).
-    void add(const pico_sh2::reports::Quaternion& quat) {
+    void add(const sh2::reports::Quaternion& quat) {
         add(quat.real);
         add(quat.i);
         add(quat.j);
         add(quat.k);
     }
 
-    void add(const pico_sh2::reports::Vec3& vec) {
+    void add(const sh2::reports::Vec3& vec) {
         add(vec.x);
         add(vec.y);
         add(vec.z);
@@ -229,12 +229,12 @@ class FieldList {
 
 // The numbers a sample contributes to its payload line, empty for a kind with
 // none.
-inline FieldList sample_fields(const pico_sh2::reports::SensorEvent& event) {
-    using pico_sh2::reports::GyroIntegratedSample;
-    using pico_sh2::reports::Quaternion;
-    using pico_sh2::reports::RotationSample;
-    using pico_sh2::reports::UncalibratedSample;
-    using pico_sh2::reports::Vec3;
+inline FieldList sample_fields(const sh2::reports::SensorEvent& event) {
+    using sh2::reports::GyroIntegratedSample;
+    using sh2::reports::Quaternion;
+    using sh2::reports::RotationSample;
+    using sh2::reports::UncalibratedSample;
+    using sh2::reports::Vec3;
     FieldList fields;
     if (const auto* rotation = std::get_if<RotationSample>(&event.payload)) {
         fields.add(rotation->unit);
@@ -262,7 +262,7 @@ inline FieldList sample_fields(const pico_sh2::reports::SensorEvent& event) {
 /// line prints it instead of the E line (LP-5, LP-6).
 /// \return the length excluding the NUL, or zero if `out` is too small.
 inline std::size_t format_event(std::span<char> out,
-                                const pico_sh2::reports::SensorEvent& event,
+                                const sh2::reports::SensorEvent& event,
                                 bool payload) {
     const LineTag tag = payload ? payload_tag(event.kind()) : LineTag::EVENT;
     LineWriter line(out);
@@ -286,12 +286,12 @@ inline std::size_t format_event(std::span<char> out,
 /// decoded; every other response is printed as its raw result bytes.
 /// \return the length excluding the NUL, or zero if `out` is too small.
 inline std::size_t format_command_response(
-    std::span<char> out, const pico_sh2::CommandResponse& response) {
+    std::span<char> out, const sh2::CommandResponse& response) {
     LineWriter line(out);
     const auto& results = response.results;
-    if (response.command == pico_sh2::command::SAVE_DCD) {
+    if (response.command == sh2::command::SAVE_DCD) {
         line.put_field("# dcd status=", results[0]);
-    } else if (response.command == pico_sh2::command::ME_CALIBRATION) {
+    } else if (response.command == sh2::command::ME_CALIBRATION) {
         line.put_field("# cal status=", results[0]);
         line.put_field(" accel=", results[1]);
         line.put_field(" gyro=", results[2]);
@@ -634,7 +634,7 @@ Result<void> send_request(Imu& imu, const CalibrationRequest& request) {
         case RequestKind::CALIBRATE:
             return imu.configure_dynamic_calibration(request.calibration);
         case RequestKind::CALIBRATION_GET:
-            return imu.send_command(pico_sh2::command::ME_CALIBRATION,
+            return imu.send_command(sh2::command::ME_CALIBRATION,
                                     GET_ME_CALIBRATION);
         case RequestKind::SAVE_DCD:
             return imu.save_dcd();
@@ -650,9 +650,9 @@ constexpr std::uint8_t response_command(RequestKind kind) {
     switch (kind) {
         case RequestKind::CALIBRATE:
         case RequestKind::CALIBRATION_GET:
-            return pico_sh2::command::ME_CALIBRATION;
+            return sh2::command::ME_CALIBRATION;
         case RequestKind::SAVE_DCD:
-            return pico_sh2::command::SAVE_DCD;
+            return sh2::command::SAVE_DCD;
         case RequestKind::TARE:
         case RequestKind::TARE_PERSIST:
         case RequestKind::PERIODIC_DCD:
@@ -710,10 +710,10 @@ class AwaitedResponse {
     }
 
     /// True once, for the response being waited for. The session clears the
-    /// unsolicited flag before it delivers a response (pico-sh2
+    /// unsolicited flag before it delivers a response (sh2
     /// `CommandResponse`), so the bench cannot test it; the unsolicited
     /// responses that are known are Initialize, which is never awaited.
-    [[nodiscard]] bool take(const pico_sh2::CommandResponse& response) {
+    [[nodiscard]] bool take(const sh2::CommandResponse& response) {
         if (command_ == 0 || response.command != command_) {
             return false;
         }

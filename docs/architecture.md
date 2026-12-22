@@ -5,7 +5,7 @@ The [specification](technical-specification.md) defines guarantees. The
 
 ## Scope
 
-[pico-sh2](https://github.com/jamesfxley/pico-sh2) implements SHTP framing,
+[sh2](https://github.com/jamesfxley/sh2) implements SHTP framing,
 the SH-2 session and report decoding. This library adds RP2350 transports,
 reset and strap sequencing, interrupts and device policy.
 
@@ -26,7 +26,7 @@ replaces the seed if the hub announces another base.
       └──────┬───────┘
              │ owns a
       ┌──────▼───────┐
-      │   Session    │  pico-sh2
+      │   Session    │  sh2
       └──────┬───────┘
              │ talks through
       ┌──────▼────────────────────┐

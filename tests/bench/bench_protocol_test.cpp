@@ -20,10 +20,10 @@
 #include <vector>
 
 #include "pico_bno085/driver/bno085.hpp"
-#include "pico_sh2/reports/report_layout.hpp"
-#include "pico_sh2/reports/sensor_event.hpp"
-#include "pico_sh2/reports/sensor_id.hpp"
-#include "pico_sh2/sh2/command.hpp"
+#include "sh2/reports/report_layout.hpp"
+#include "sh2/reports/sensor_event.hpp"
+#include "sh2/reports/sensor_id.hpp"
+#include "sh2/sh2/command.hpp"
 
 namespace {
 
@@ -31,19 +31,19 @@ using pico_bno085::Bno085;
 using pico_bno085::bench::format_command_response;
 using pico_bno085::bench::format_event;
 using pico_bno085::bench::LINE_BUFFER_SIZE;
-using pico_sh2::CommandResponse;
-using pico_sh2::reports::EventPayload;
-using pico_sh2::reports::GyroIntegratedSample;
-using pico_sh2::reports::Quaternion;
-using pico_sh2::reports::RawSample;
-using pico_sh2::reports::RotationSample;
-using pico_sh2::reports::SensorAccuracy;
-using pico_sh2::reports::SensorEvent;
-using pico_sh2::reports::SensorId;
-using pico_sh2::reports::StepCountSample;
-using pico_sh2::reports::TapSample;
-using pico_sh2::reports::UncalibratedSample;
-using pico_sh2::reports::Vec3;
+using sh2::CommandResponse;
+using sh2::reports::EventPayload;
+using sh2::reports::GyroIntegratedSample;
+using sh2::reports::Quaternion;
+using sh2::reports::RawSample;
+using sh2::reports::RotationSample;
+using sh2::reports::SensorAccuracy;
+using sh2::reports::SensorEvent;
+using sh2::reports::SensorId;
+using sh2::reports::StepCountSample;
+using sh2::reports::TapSample;
+using sh2::reports::UncalibratedSample;
+using sh2::reports::Vec3;
 
 Vec3 vec3(float x_value, float y_value, float z_value) {
     return {.x = x_value, .y = y_value, .z = z_value};
@@ -120,8 +120,8 @@ std::array<EventPayload, 11> every_kind() {
             .angular_velocity = vec3(1.0F, 2.0F, 3.0F)},
         TapSample{.taps = 3},
         StepCountSample{.latency_us = 5, .steps = 9},
-        pico_sh2::reports::StepDetectSample{.latency_us = 5},
-        pico_sh2::reports::StabilitySample{.classification = 2},
+        sh2::reports::StepDetectSample{.latency_us = 5},
+        sh2::reports::StabilitySample{.classification = 2},
         RawSample{.x = -1, .y = 2, .z = -3, .timestamp = 4},
     };
 }
@@ -324,14 +324,14 @@ std::string response_line(const CommandResponse& response) {
 
 TEST(BenchProtocol, SaveDcdResponseReportsItsStatus) {
     CommandResponse response;
-    response.command = pico_sh2::command::SAVE_DCD;
+    response.command = sh2::command::SAVE_DCD;
     response.results[0] = 1;
     EXPECT_EQ(response_line(response), "# dcd status=1\n");
 }
 
 TEST(BenchProtocol, MeCalibrationResponseReportsEachRoutine) {
     CommandResponse response;
-    response.command = pico_sh2::command::ME_CALIBRATION;
+    response.command = sh2::command::ME_CALIBRATION;
     response.results = {0, 1, 0, 1, 0, 1};
     EXPECT_EQ(response_line(response),
               "# cal status=0 accel=1 gyro=0 mag=1 planar=0 table=1\n");
@@ -339,7 +339,7 @@ TEST(BenchProtocol, MeCalibrationResponseReportsEachRoutine) {
 
 TEST(BenchProtocol, OtherResponsesPrintTheirRawResults) {
     CommandResponse response;
-    response.command = pico_sh2::command::INITIALIZE;
+    response.command = sh2::command::INITIALIZE;
     response.command_sequence = 12;
     response.response_sequence = 1;
     response.results = {0x00, 0xAB, 0xFF, 0x01, 0, 0, 0, 0, 0, 0, 0x7E};
@@ -607,7 +607,7 @@ TEST(BenchProtocol, PeriodicDcdPassesItsFlagThrough) {
 TEST(BenchProtocol, CalibrationGetSendsSubcommandOneOfMeCalibration) {
     const FakeImu imu = send("calget");
     EXPECT_EQ(imu.call, "send_command");
-    EXPECT_EQ(imu.command, pico_sh2::command::ME_CALIBRATION);
+    EXPECT_EQ(imu.command, sh2::command::ME_CALIBRATION);
     EXPECT_EQ(imu.params, (std::vector<std::uint8_t>{0, 0, 0, 1}));
 }
 
@@ -622,11 +622,10 @@ TEST(BenchProtocol, ARefusalReachesTheCaller) {
 TEST(BenchProtocol, EachRequestAwaitsTheResponseOfItsCommand) {
     using pico_bno085::bench::response_command;
     EXPECT_EQ(response_command(RequestKind::CALIBRATE),
-              pico_sh2::command::ME_CALIBRATION);
+              sh2::command::ME_CALIBRATION);
     EXPECT_EQ(response_command(RequestKind::CALIBRATION_GET),
-              pico_sh2::command::ME_CALIBRATION);
-    EXPECT_EQ(response_command(RequestKind::SAVE_DCD),
-              pico_sh2::command::SAVE_DCD);
+              sh2::command::ME_CALIBRATION);
+    EXPECT_EQ(response_command(RequestKind::SAVE_DCD), sh2::command::SAVE_DCD);
     EXPECT_EQ(response_command(RequestKind::TARE), 0);
     EXPECT_EQ(response_command(RequestKind::TARE_PERSIST), 0);
     EXPECT_EQ(response_command(RequestKind::PERIODIC_DCD), 0);
@@ -641,36 +640,36 @@ CommandResponse response_to(std::uint8_t command) {
 TEST(BenchProtocol, NothingIsAwaitedAtPowerUp) {
     pico_bno085::bench::AwaitedResponse awaited;
     EXPECT_EQ(awaited.pending(), 0);
-    EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::INITIALIZE)));
+    EXPECT_FALSE(awaited.take(response_to(sh2::command::INITIALIZE)));
     EXPECT_FALSE(awaited.take(response_to(0)));
 }
 
 TEST(BenchProtocol, OnlyTheAwaitedResponseIsTakenAndOnlyOnce) {
     pico_bno085::bench::AwaitedResponse awaited;
-    awaited.expect(pico_sh2::command::SAVE_DCD);
-    EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::INITIALIZE)));
-    EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::ME_CALIBRATION)));
-    EXPECT_TRUE(awaited.take(response_to(pico_sh2::command::SAVE_DCD)));
-    EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::SAVE_DCD)));
+    awaited.expect(sh2::command::SAVE_DCD);
+    EXPECT_FALSE(awaited.take(response_to(sh2::command::INITIALIZE)));
+    EXPECT_FALSE(awaited.take(response_to(sh2::command::ME_CALIBRATION)));
+    EXPECT_TRUE(awaited.take(response_to(sh2::command::SAVE_DCD)));
+    EXPECT_FALSE(awaited.take(response_to(sh2::command::SAVE_DCD)));
 }
 
 TEST(BenchProtocol, ATimeoutEndsTheWait) {
     pico_bno085::bench::AwaitedResponse awaited;
     awaited.note_timeouts(3);
-    awaited.expect(pico_sh2::command::ME_CALIBRATION);
+    awaited.expect(sh2::command::ME_CALIBRATION);
     awaited.note_timeouts(3);
-    EXPECT_EQ(awaited.pending(), pico_sh2::command::ME_CALIBRATION);
+    EXPECT_EQ(awaited.pending(), sh2::command::ME_CALIBRATION);
     awaited.note_timeouts(4);
     EXPECT_EQ(awaited.pending(), 0);
-    EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::ME_CALIBRATION)));
+    EXPECT_FALSE(awaited.take(response_to(sh2::command::ME_CALIBRATION)));
 }
 
 TEST(BenchProtocol, ARefusalEndsTheWaitExceptBusy) {
     using pico_bno085::Error;
     pico_bno085::bench::AwaitedResponse awaited;
-    awaited.expect(pico_sh2::command::ME_CALIBRATION);
+    awaited.expect(sh2::command::ME_CALIBRATION);
     awaited.refused(Error::BUSY);
-    EXPECT_EQ(awaited.pending(), pico_sh2::command::ME_CALIBRATION);
+    EXPECT_EQ(awaited.pending(), sh2::command::ME_CALIBRATION);
     awaited.refused(Error::NOT_READY);
     EXPECT_EQ(awaited.pending(), 0);
 }
@@ -678,9 +677,9 @@ TEST(BenchProtocol, ARefusalEndsTheWaitExceptBusy) {
 TEST(BenchProtocol, AHubResetEndsTheWait) {
     pico_bno085::bench::AwaitedResponse awaited;
     awaited.note_hub_resets(2);
-    awaited.expect(pico_sh2::command::ME_CALIBRATION);
+    awaited.expect(sh2::command::ME_CALIBRATION);
     awaited.note_hub_resets(2);
-    EXPECT_EQ(awaited.pending(), pico_sh2::command::ME_CALIBRATION);
+    EXPECT_EQ(awaited.pending(), sh2::command::ME_CALIBRATION);
     awaited.note_hub_resets(3);
     EXPECT_EQ(awaited.pending(), 0);
 }
@@ -688,12 +687,12 @@ TEST(BenchProtocol, AHubResetEndsTheWait) {
 TEST(BenchProtocol, AnAcceptedRestartEndsTheWaitAndARefusedOneFollowsTheRule) {
     using pico_bno085::Error;
     pico_bno085::bench::AwaitedResponse awaited;
-    awaited.expect(pico_sh2::command::ME_CALIBRATION);
+    awaited.expect(sh2::command::ME_CALIBRATION);
     awaited.restart(pico_bno085::Result<void>(Error::BUSY));
-    EXPECT_EQ(awaited.pending(), pico_sh2::command::ME_CALIBRATION);
+    EXPECT_EQ(awaited.pending(), sh2::command::ME_CALIBRATION);
     awaited.restart(pico_bno085::Result<void>());
     EXPECT_EQ(awaited.pending(), 0);
-    awaited.expect(pico_sh2::command::ME_CALIBRATION);
+    awaited.expect(sh2::command::ME_CALIBRATION);
     awaited.restart(pico_bno085::Result<void>(Error::NOT_READY));
     EXPECT_EQ(awaited.pending(), 0);
 }
@@ -703,11 +702,10 @@ TEST(BenchProtocol, ACommandWithNoResponseEndsAnEarlierWait) {
     for (const RequestKind kind : {RequestKind::TARE, RequestKind::TARE_PERSIST,
                                    RequestKind::PERIODIC_DCD}) {
         SCOPED_TRACE(static_cast<int>(kind));
-        awaited.expect(pico_sh2::command::ME_CALIBRATION);
+        awaited.expect(sh2::command::ME_CALIBRATION);
         awaited.expect(pico_bno085::bench::response_command(kind));
         EXPECT_EQ(awaited.pending(), 0);
-        EXPECT_FALSE(
-            awaited.take(response_to(pico_sh2::command::ME_CALIBRATION)));
+        EXPECT_FALSE(awaited.take(response_to(sh2::command::ME_CALIBRATION)));
     }
 }
 
@@ -725,9 +723,9 @@ TEST(BenchProtocol, ABusArgumentIsMissingUnknownOrOneOfTwo) {
 
 TEST(BenchProtocol, AClearEndsTheWait) {
     pico_bno085::bench::AwaitedResponse awaited;
-    awaited.expect(pico_sh2::command::ME_CALIBRATION);
+    awaited.expect(sh2::command::ME_CALIBRATION);
     awaited.clear();
-    EXPECT_FALSE(awaited.take(response_to(pico_sh2::command::ME_CALIBRATION)));
+    EXPECT_FALSE(awaited.take(response_to(sh2::command::ME_CALIBRATION)));
 }
 
 // A row of the bandwidth table in LP-8: the longest line a sensor prints, its

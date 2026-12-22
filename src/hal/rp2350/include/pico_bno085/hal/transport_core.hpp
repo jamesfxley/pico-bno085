@@ -10,7 +10,7 @@
 #include "pico_bno085/hal/edge_latch.hpp"
 #include "pico_bno085/hal/hintn_irq.hpp"
 #include "pico_bno085/hal/pins.hpp"
-#include "pico_sh2/util/result.hpp"
+#include "sh2/util/result.hpp"
 
 namespace pico_bno085::hal {
 
@@ -71,7 +71,7 @@ class TransportCore {
     /// Arm HINTN after bus configuration.
     /// \return INVALID_ARGUMENT if the HINTN pin is outside bank 0,
     /// TABLE_FULL if no dispatch slot is available.
-    pico_sh2::Result<void> arm_interrupt() {
+    sh2::Result<void> arm_interrupt() {
         return hintn_.begin(config_.hintn_pin);
     }
 

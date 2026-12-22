@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <span>
 
-#include "pico_sh2/shtp/channels.hpp"
+#include "sh2/shtp/channels.hpp"
 
 namespace pico_bno085::hal {
 
@@ -62,20 +62,20 @@ class SplitReadCompensator {
     /// span.
     void on_cargo(std::span<std::uint8_t> transfer, std::uint8_t channel,
                   bool truncated) {
-        if (transfer.size() < pico_sh2::shtp::HEADER_SIZE) {
+        if (transfer.size() < sh2::shtp::HEADER_SIZE) {
             return;
         }
         if (!cargo_incomplete_) {
             // Widen before bit operations to avoid promotion to signed int.
             constexpr auto CONTINUATION_IN_MSB = static_cast<std::uint8_t>(
-                static_cast<unsigned>(pico_sh2::shtp::CONTINUATION_MASK) >> 8U);
+                static_cast<unsigned>(sh2::shtp::CONTINUATION_MASK) >> 8U);
             transfer[HEADER_LENGTH_MSB] = static_cast<std::uint8_t>(
                 static_cast<unsigned>(transfer[HEADER_LENGTH_MSB]) &
                 ~static_cast<unsigned>(CONTINUATION_IN_MSB));
         }
         cargo_incomplete_ = truncated;
 
-        if (channel < pico_sh2::shtp::MAX_TRACKED_CHANNELS) {
+        if (channel < sh2::shtp::MAX_TRACKED_CHANNELS) {
             ++peek_sequences_[channel];
             transfer[HEADER_SEQUENCE] = static_cast<std::uint8_t>(
                 transfer[HEADER_SEQUENCE] - peek_sequences_[channel]);
@@ -100,8 +100,7 @@ class SplitReadCompensator {
 
     // Header peeks consumed per channel, wrapping with the 8-bit sequence
     // field.
-    std::array<std::uint8_t, pico_sh2::shtp::MAX_TRACKED_CHANNELS>
-        peek_sequences_{};
+    std::array<std::uint8_t, sh2::shtp::MAX_TRACKED_CHANNELS> peek_sequences_{};
 };
 
 }  // namespace pico_bno085::hal

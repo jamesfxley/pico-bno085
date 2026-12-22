@@ -7,7 +7,7 @@ timing, observability and bench line protocol requirements for the pico-bno085
 BNO085 driver on the Raspberry Pi Pico 2 (RP2350). Every requirement has an ID
 (`AR`/`HR`/`PR`/`BR`/`TR`/`OR`/`LP`) and is mapped to an acceptance test in the
 traceability matrix. The platform-independent SH-2/SHTP protocol layer is
-specified separately in [pico-sh2](https://github.com/jamesfxley/pico-sh2); this
+specified separately in [sh2](https://github.com/jamesfxley/sh2); this
 document covers the device driver and its RP2350 transports. Measured device
 results live in [examples/bench/baselines/](../examples/bench/baselines/).
 
@@ -21,11 +21,11 @@ A cargo is the payload carried by SHTP transfers (1000-3535 §2.0).
 |---|---|
 | Hardware target | An RP2350 board. This repository builds for `pico2_w`, and the bench runs on a Pico 2 W; as a dependency the consumer's RP2350 board is taken as given, and running on a plain Pico 2 is UNCONFIRMED (FW-1). The BNO085 is wired per [usage-guide.md](usage-guide.md). The BNO086 is not validated: the code tolerates its zero-length-packet polling behaviour, but support for the part is UNCONFIRMED (FW-2). |
 | Transports | I2C (≤400 kHz) and SPI (mode 3, ≤3 MHz), selected in firmware via the PS0/PS1 pins driven before reset. |
-| Protocol | SH-2 over SHTP, via the `pico-sh2` dependency. |
-| Out of scope | UART-RVC / UART-SHTP modes (FW-5); DFU / bootloader firmware update; the SH-2 protocol logic itself (specified in pico-sh2). |
+| Protocol | SH-2 over SHTP, via the `sh2` dependency. |
+| Out of scope | UART-RVC / UART-SHTP modes (FW-5); DFU / bootloader firmware update; the SH-2 protocol logic itself (specified in sh2). |
 
 Sizing follows the `PICO_BNO085_PROFILE` option (`default` / `large`), which
-forwards to `PICO_SH2_PROFILE`.
+forwards to `SH2_PROFILE`.
 
 The public API (`namespace pico_bno085`, headers under `pico_bno085/`) follows
 [EN-06.1](../infra/house/standard/engineering/06-release-and-versioning.md).
@@ -67,22 +67,22 @@ The public API (`namespace pico_bno085`, headers under `pico_bno085/`) follows
   practice is HR-5's, measured; the handler's own duration is not instrumented.
 - **AR-3 — Desired-sensor re-enable across reset.** The driver records the
   desired configuration of each enabled sensor and, when the session re-reaches
-  READY after a spontaneous hub reset (pico-sh2 SR-5), re-applies every desired
+  READY after a spontaneous hub reset (`sh2:SR-5`), re-applies every desired
   configuration without consumer intervention. The desired table describes
   intent, not session state, so it survives the reset. Host-tested against the
   `FakeHub` reset path (`bno085_test`).
 - **AR-4 — Driver-owned error taxonomy.** Every fallible
   entry point on the façade returns `pico_bno085::Result<T>`, which carries
-  `pico_bno085::Error`. pico-sh2's `Sh2Error` is mapped at the boundary by
+  `pico_bno085::Error`. sh2's `Sh2Error` is mapped at the boundary by
   `from_sh2()`: it collapses the distinctions a driver consumer has no separate
   response to: the four SHTP and session framing codes onto `PROTOCOL`, both
-  capacity codes onto `NO_ROOM`. No `pico_sh2` type appears in a fallible
+  capacity codes onto `NO_ROOM`. No `sh2` type appears in a fallible
   signature, so a consumer's exhaustive switch cannot be broken by a release of
-  a dependency. An enumerator appended by a later pico-sh2 is a compile error
+  a dependency. An enumerator appended by a later sh2 is a compile error
   here rather than a silent remapping: the mapping switch names every code and
   carries no `default:`, so `-Wswitch` under `-Werror` fails the build until
   this driver decides where the new code belongs. The transports are
-  outside this: they implement `pico_sh2::IHalTransport` and answer in its
+  outside this: they implement `sh2::IHalTransport` and answer in its
   taxonomy, which is that seam's contract rather than a re-export. Host-tested
   by `bno085_test`.
 - **AR-5 — A board without an RP2350 fails configuration.** pico-logging's
@@ -90,6 +90,13 @@ The public API (`namespace pico_bno085`, headers under `pico_bno085/`) follows
   declares `PLATFORM rp2350` to pico-tooling's bootstrap, which fails
   configuration for a board without the declared platform. A consumer adding it
   on an RP2040 board fails at configure, naming the platform (FW-1).
+- **AR-6 — One session layout in the image.** `Bno085` holds an `sh2::Session`
+  by value, so a consumer's file, the driver and the compiled sh2 library must
+  agree on its sizing profile, size and alignment. On an RP2350 the consumer's
+  `Session::caller_binding()` equals `library_binding()` in every member. The
+  `Session` constructor compares the driver's binding with the library's and
+  aborts on a difference (`sh2:AR-5`). It does not see the consumer's binding,
+  so a difference there is not caught at run time.
 
 ## 3. Hardware requirements (HR)
 
@@ -149,7 +156,7 @@ The public API (`namespace pico_bno085`, headers under `pico_bno085/`) follows
   asserting, which the transport treats as a reset in progress. The transport
   reports it as the zero-length transfer a hub that cannot answer produces — the
   only thing a transport with no acknowledge bit can report — and counts it in
-  `absent_reads`; recovery is the session's (pico-sh2 SR-5). The split-read
+  `absent_reads`; recovery is the session's (`sh2:SR-5`). The split-read
   state the transport carries across transfers (continuation and per-channel
   peek-sequence compensation, HR-6) is cleared with it, since the hub abandons
   any part-sent cargo and restarts its channel sequence numbers while away.
@@ -298,7 +305,7 @@ alike.
   reconfiguring an already-enabled sensor is always accepted. Host-tested by
   `bno085_test`.
 - **BR-2 — TX backpressure is surfaced, never silently absorbed.** A full
-  session TX queue — pico-sh2 returns QUEUE_FULL rather than dropping a send it
+  session TX queue — sh2 returns QUEUE_FULL rather than dropping a send it
   cannot enqueue
    — is reported to the caller rather than absorbed, and the desired table is
    left in the state that lets the request
@@ -333,9 +340,9 @@ alike.
 
   It is a separate accessor from the session's own counters rather than a
   merge of the two. `stats()` returns this set; `counters()` returns the
-  pico-sh2 session's protocol and framing counters — cargoes in and out, events
+  sh2 session's protocol and framing counters — cargoes in and out, events
   decoded, sequence gaps, reassembly drops, startup timeouts, resets — which
-  pico-sh2's own observability requirement specifies and which this driver only
+  sh2's own observability requirement specifies and which this driver only
   passes through. Keeping them apart is what makes each counter answerable to
   the layer that defines it.
 
@@ -489,7 +496,7 @@ bytes the firmware prints. The SH-2 manual is 1000-3625 and the datasheet
   sign. A value that is not finite, or whose magnitude is 1e9 or more, prints
   `nan`; no decoded field can reach either. The hub's finest step
   is one part in 2^14 for a quaternion (1000-3625 §6.5.18), 6.1e-5, so five
-  digits lose nothing. pico-sh2 delivers each field already converted to a
+  digits lose nothing. sh2 delivers each field already converted to a
   float in these units, and the bench does not read the report bytes again, so
   a line of raw integers would need each field's Q point beside it, and the
   reader would convert. LP-8 shows the decimals fit the link. The formatter
@@ -519,7 +526,7 @@ bytes the firmware prints. The SH-2 manual is 1000-3625 and the datasheet
   a command is refused with any error but `busy`, `reset` and `cleardcd`
   included. A refusal with `busy` leaves the wait of the command still in
   flight. The bench cannot tell an unsolicited response from a solicited one,
-  because pico-sh2 clears the unsolicited flag before it delivers the response;
+  because sh2 clears the unsolicited flag before it delivers the response;
   the only unsolicited response known is Initialize, which no wait is for. The
   driver does not give the bench the sequence number of the request it sent, so
   the bench matches a response on its command alone. After a timeout, a late
@@ -587,8 +594,9 @@ bytes the firmware prints. The SH-2 manual is 1000-3625 and the datasheet
 | AR-1 | `b-heap` (device); the footprint gate, in the `firmware` group | Heap growth after init is zero; separately, each example image's static RAM and flash are within budget |
 | AR-2 | `edge_latch_test` (host API exercise, not tearing proof); review of the `emb_util:CR-2` seqlock choice and exchange-then-load order, `ConsumeAnchorsTheReadToTheEdgeLatchedBeforeIt`; review (the exchange-then-load order inside `consume()`, and every return of `i2c_hal_transport.cpp` and `spi_hal_transport.cpp` carrying `consume()`'s edge) | Review confirms a non-preemptible interrupt writer and an exchange before timestamp load; dispatch changes preserve the IRQ bank state, begin enables it, and end does not change it; a read is anchored to the edge `consume()` returns, latched before it clears the flag |
 | AR-3 | `bno085_test` `ReEnablesDesiredSensorsAfterHubReset`, `ResetRestartsTheHandshakeAndReEnablesSensors`, `ReEnablesDesiredSensorsAfterAnUnacknowledgedRead`; `tests/device/main.cpp` — `hub-reset-restores-desired-sensor` | Every desired sensor is re-applied after a hub reset, whether the re-handshake is drained over several calls or in one `service()`, and after a transport read error while READY. Device case: on default I2C, READY and a rotation-vector event arrive under separate 3 s guards; after one non-destructive `reset()` request, the reset, recovery and sensor-reapply counters advance, READY returns and a fresh rotation-vector event arrives within a shared 3 s guard, without another enable request. Guards detect a stalled case, not recovery latency. All device cases share a 14 s service-loop guard, leaving room for a bounded service call and console output within 20 s of console attachment |
-| AR-4 | `bno085_test` — `MapsEachProtocolCodeToOneADriverCallerCanActOn`, `CollapsesTheFramingCodesADriverCallerCannotSeparate`; the compiler | Each `pico_sh2::Sh2Error` maps to exactly one `pico_bno085::Error`, with the four framing codes collapsed onto `PROTOCOL` and both capacity codes onto `NO_ROOM`; the switch names every enumerator and carries no `default:`, so an enumerator a later pico-sh2 appends is a `-Wswitch` error under `-Werror` |
+| AR-4 | `bno085_test` — `MapsEachProtocolCodeToOneADriverCallerCanActOn`, `CollapsesTheFramingCodesADriverCallerCannotSeparate`; the compiler | Each `sh2::Sh2Error` maps to exactly one `pico_bno085::Error`, with the four framing codes collapsed onto `PROTOCOL` and both capacity codes onto `NO_ROOM`; the switch names every enumerator and carries no `default:`, so an enumerator a later sh2 appends is a `-Wswitch` error under `-Werror` |
 | AR-5 | `consumer` gate case `pico-w-refused` in `house.toml` | A consumer adding the driver on `pico_w` fails at configure, saying `PICO_BNO085 needs PICO_PLATFORM rp2350` |
+| AR-6 | `tests/device/main.cpp` — `target-consumer-matches-session-binding`; the later device cases | The device-test image compares the two bindings member by member and names each member that differs; the sessions that the later cases use are constructed without an abort |
 | HR-1 | `bno085_test` `ATransportReportingNoDataIsNeverRead`; `edge_latch_test` `ConsumeWithoutAnEdgeCountsALevelFallback`, `AnEdgeWhoseLineHasRisenIsNotLatched`, `AnEdgeWhoseLineIsStillAssertedIsLatched`, `ADroppedEdgeLeavesTheNextOneItsOwnSpan`; `b-boot` (device); review of `TransportCore::data_ready()` and the SPI write's discard | Through a transport counting its reads, a READY driver serviced 100 times with no data ready issues no read, and with a transfer waiting reads it. A read with no latched edge counts one level fallback, and an edged read counts none. An edge whose line has risen sets no flag, timestamp or span, and the next live edge opens its own. `data_ready()` reports a stashed duplex cargo first, otherwise the live level; a null-header write discards its answering assertion. `b-boot` shows only that the hub stays on the bus over a quiet interval: a blind poll of a present hub stretches the clock or reads a null header, which `absent_reads` does not count |
 | HR-2 | `split_read_test` classification; `b-reset` (device) | `split_read_test` adjudicates it: `PICO_ERROR_GENERIC` is reported as hub absence and `PICO_ERROR_TIMEOUT` as a bus fault. `b-reset` exercises the absence path — the hub does leave the bus while resetting — but reads only that recovery completed, so it is a path exercise and not the criterion |
 | HR-3 | `strap_plan_test` `I2cHoldsResetThenStrapsEveryLineSa0Last`, `Sa0TakesTheAddressLevelItIsGiven`, `SpiHoldsResetAndLeavesSa0ToTheTransport`; review of `control_pins.cpp`; `b-boot` (device); `tests/device/main.cpp` — `default-straps-boot-each-bus` | NRST is asserted before any strap, PS1, PS0 and BOOTN take the selected bus's levels, and SA0 is driven last and only for I2C. That `ControlPins::init()` drives exactly the plan is review-only; the device case initialises the documented default I2C configuration, services until READY and ends it, then does the same for SPI, each under a 3 s guard. READY exercises the reset/strap path; it does not establish strap levels or reset pulse width. The guard detects a stalled case, not boot latency |

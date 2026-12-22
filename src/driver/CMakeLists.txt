@@ -27,7 +27,7 @@ target_include_directories(pico_bno085_driver PUBLIC
 target_compile_features(pico_bno085_driver PUBLIC cxx_std_20)
 target_link_libraries(pico_bno085_driver
     PUBLIC
-        pico_sh2::core
+        sh2::core
         pico_logging::core
         emb_util::core
     PRIVATE

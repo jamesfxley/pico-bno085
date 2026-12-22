@@ -18,13 +18,13 @@
 #include "pico_bno085/hal/spi_hal_transport.hpp"
 #include "pico_bno085/hal/transport_core.hpp"
 #include "pico_bno085/testing/tracing_transport.hpp"
-#include "pico_sh2/reports/decoders.hpp"
-#include "pico_sh2/reports/sensor_event.hpp"
-#include "pico_sh2/reports/sensor_id.hpp"
-#include "pico_sh2/sh2/command.hpp"
-#include "pico_sh2/sh2/hal_transport.hpp"
-#include "pico_sh2/sh2/session.hpp"
-#include "pico_sh2/util/result.hpp"
+#include "sh2/reports/decoders.hpp"
+#include "sh2/reports/sensor_event.hpp"
+#include "sh2/reports/sensor_id.hpp"
+#include "sh2/sh2/command.hpp"
+#include "sh2/sh2/hal_transport.hpp"
+#include "sh2/sh2/session.hpp"
+#include "sh2/util/result.hpp"
 
 namespace {
 
@@ -32,8 +32,8 @@ using pico_bno085::bench::BASE_DEC;
 using pico_bno085::bench::BASE_HEX;
 using pico_bno085::bench::LINE_BUFFER_SIZE;
 using pico_bno085::bench::take_uint;
-using pico_sh2::reports::SensorEvent;
-using pico_sh2::reports::SensorId;
+using sh2::reports::SensorEvent;
+using sh2::reports::SensorId;
 
 constexpr std::uint64_t US_PER_MS = 1'000;
 constexpr std::size_t LINE_CAP = 64;
@@ -48,7 +48,7 @@ void print_trace(void* /*ctx*/,
                  const pico_bno085::testing::TraceRecord& record) {
     if (g_trace_mode == 2 &&
         record.direction == pico_bno085::testing::TraceDirection::READ) {
-        if (record.error != pico_sh2::Sh2Error::NONE) {
+        if (record.error != sh2::Sh2Error::NONE) {
             printf("# wire edge_us=0 err=%u\n",
                    static_cast<unsigned>(record.error));
             return;
@@ -68,7 +68,7 @@ void print_trace(void* /*ctx*/,
     const char* tag =
         record.direction == pico_bno085::testing::TraceDirection::READ ? "rx"
                                                                        : "tx";
-    if (record.error != pico_sh2::Sh2Error::NONE) {
+    if (record.error != sh2::Sh2Error::NONE) {
         printf("# %s err=%u\n", tag, static_cast<unsigned>(record.error));
         return;
     }
@@ -85,7 +85,7 @@ void print_trace(void* /*ctx*/,
 pico_bno085::hal::I2cHalTransport g_i2c{{}};
 pico_bno085::hal::SpiHalTransport g_spi{{}};
 
-pico_sh2::IHalTransport* g_selected = nullptr;
+sh2::IHalTransport* g_selected = nullptr;
 pico_bno085::testing::TracingTransport* g_tracer = nullptr;
 const char* g_bus_name = "none";
 
@@ -124,8 +124,7 @@ void on_event(void* ctx, const SensorEvent& event) {
 // The response the host is waiting for (LP-7).
 pico_bno085::bench::AwaitedResponse g_awaited;
 
-void on_command_response(void* /*ctx*/,
-                         const pico_sh2::CommandResponse& response) {
+void on_command_response(void* /*ctx*/, const sh2::CommandResponse& response) {
     if (!g_awaited.take(response)) {
         return;
     }
@@ -163,7 +162,7 @@ void print_stats(const pico_bno085::Bno085& imu) {
            static_cast<unsigned>(imu.fault()),
            static_cast<unsigned>(imu.startup_phase()));
 
-    pico_sh2::for_each_counter(
+    sh2::for_each_counter(
         imu.counters(),
         [](const char* name, const char* /*description*/, std::uint32_t value) {
             printf(" %s=%lu", name, static_cast<unsigned long>(value));
@@ -229,7 +228,7 @@ void select_bus(pico_bno085::Bno085& imu, std::string_view args) {
     g_selected = nullptr;
     g_bus_name = "none";
 
-    pico_sh2::Result<void> started = pico_sh2::Sh2Error::INVALID_ARGUMENT;
+    sh2::Result<void> started = sh2::Sh2Error::INVALID_ARGUMENT;
     if (choice == BusChoice::I2C) {
         started = g_i2c.init();
         g_selected = &g_i2c;
@@ -467,9 +466,9 @@ int main() {
     g_tracer->set_sink(pico_bno085::testing::TraceSink(&print_trace, nullptr));
 
     pico_bno085::Bno085& imu = g_imu;
-    imu.set_event_sink(pico_sh2::reports::EventSink(&on_event, &g_run));
+    imu.set_event_sink(sh2::reports::EventSink(&on_event, &g_run));
     imu.set_command_sink(
-        pico_sh2::Session::CommandSink(&on_command_response, nullptr));
+        sh2::Session::CommandSink(&on_command_response, nullptr));
 
     // Arm after session construction to measure steady-state growth (AR-1).
     g_heap.arm();

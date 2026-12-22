@@ -3,7 +3,7 @@
 This document covers local build settings and implementation invariants.
 The [scope table](technical-specification.md#1-scope-and-targets) names the
 supported platform and validation gaps (FW-1, FW-2). The driver implements
-pico-sh2's `IHalTransport` interface for the RP2350.
+sh2's `IHalTransport` interface for the RP2350.
 
 Engineering rules are in the
 [pinned standard](../infra/house/standard/README.md). The
@@ -19,7 +19,7 @@ packages.
 Firmware requires `PICO_SDK_PATH`. `HOUSE_MATRIX_BOARD` chooses the board.
 `HOUSE_MATRIX_SANITIZE=address` or `thread` enables the sanitizer tree.
 `HOUSE_MATRIX_PROFILE` selects `PICO_BNO085_PROFILE` (`default` or `large`),
-which forwards to pico-sh2. Both profiles have host tests, installed consumers
+which forwards to sh2. Both profiles have host tests, installed consumers
 and firmware footprint checks.
 
 The randomised host `Soak` test runs under CTest.
@@ -81,7 +81,7 @@ Common rules follow the
   disables return `NO_ROOM` and retain their desired entry (BR-2).
 - Reapplication after reset resumes across `service()` calls using per-entry
   flags because the sensor table can exceed queue depth (AR-3).
-- The façade returns `pico_bno085::Error`. Transports implement the pico-sh2
-  contract and return `pico_sh2::Sh2Error` (AR-4). The specification owns the
+- The façade returns `pico_bno085::Error`. Transports implement the sh2
+  contract and return `sh2::Sh2Error` (AR-4). The specification owns the
   exhaustive mapping requirement. A retained SPI duplex cargo is ready with
   its saved edge and is returned without bus activity (HR-4).

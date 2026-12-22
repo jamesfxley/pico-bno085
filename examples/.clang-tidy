@@ -1,6 +1,6 @@
 # Example overrides. printf, varargs and file-scope state are permitted in
 # example firmware. Header diagnostics use the including translation unit's
-# configuration, so pico-sh2's magic-number override is repeated here.
+# configuration, so sh2's magic-number override is repeated here.
 InheritParentConfig: true
 
 Checks: >
@@ -16,4 +16,4 @@ Checks: >
 # (AR-1).
 #
 # readability-magic-numbers: literals are harness parameters and transcribed
-# wire fields in pico-sh2 headers.
+# wire fields in sh2 headers.

@@ -8,8 +8,8 @@ interrupt. Its callback API enables sensors and delivers typed events in
 converted units. The benchmark runs on a Pico 2 W. Other board and part
 support is described in the [scope table](docs/technical-specification.md#1-scope-and-targets).
 
-[pico-sh2](https://github.com/jamesfxley/pico-sh2) implements SH-2 and its
-Sensor Hub Transport Protocol (SHTP). This library implements pico-sh2's
+[sh2](https://github.com/jamesfxley/sh2) implements SH-2 and its
+Sensor Hub Transport Protocol (SHTP). This library implements sh2's
 `IHalTransport` interface and adds calibration, tare and diagnostics. Portable
 logic is tested against a fake hub; transports also need device validation.
 
@@ -57,13 +57,14 @@ python3 dev.py build --tree host
 python3 dev.py gate consumer
 ```
 
-Host tests use pico-sh2's `FakeHub`. Firmware builds both example images and
+Host tests use sh2's `FakeHub`. Firmware builds both example images and
 the SDK transports. [Orientation](docs/orientation.md#commands) lists the
 required environment and profile options. The
 [family build guide](infra/docs/build.md) owns shared commands.
 
-Device runs are separate. `tests/device/` checks default wiring on both buses
-and sensor restoration after reset, following the
+Device runs are separate. `tests/device/` checks the session layout, default
+wiring on both buses, sensor restoration after reset and the refusal of invalid
+pins, following the
 [pinned device guide](infra/guides/device.md#device-tests).
 
 ## Wiring

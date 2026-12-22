@@ -14,8 +14,8 @@
 #include "pico_bno085/hal/pins.hpp"
 #include "pico_bno085/hal/split_read.hpp"
 #include "pico_bno085/hal/transport_core.hpp"
-#include "pico_sh2/sh2/hal_transport.hpp"
-#include "pico_sh2/util/result.hpp"
+#include "sh2/sh2/hal_transport.hpp"
+#include "sh2/util/result.hpp"
 
 namespace pico_bno085::hal {
 
@@ -23,7 +23,7 @@ namespace pico_bno085::hal {
 inline constexpr std::uint32_t I2C_TRANSFER_TIMEOUT_US = 30'000;
 
 /// The SH-2 transport seam driven over I2C.
-class I2cHalTransport final : public pico_sh2::IHalTransport {
+class I2cHalTransport final : public sh2::IHalTransport {
    public:
     /// Board wiring and bus parameters. Defaults are the pins in pins.hpp.
     struct Config {
@@ -54,7 +54,7 @@ class I2cHalTransport final : public pico_sh2::IHalTransport {
     /// (RP2350 Table 677), or out-of-bank pins, before touching pins. An
     /// excessive actual SDK baud releases the peripheral and returns the same
     /// error. Otherwise only TABLE_FULL can fail (HR-4).
-    pico_sh2::Result<void> init();
+    sh2::Result<void> init();
 
     /// Whether the hub has a transfer waiting: HINTN asserted (HR-1).
     bool data_ready() override { return core_.data_ready(); }
@@ -68,15 +68,15 @@ class I2cHalTransport final : public pico_sh2::IHalTransport {
     void clear_service_latency_peak() { core_.clear_service_latency_peak(); }
 
     /// Retrieve a transfer and undo the header peek's effects (HR-6).
-    /// \param dst staging span, at least pico_sh2::shtp::HEADER_SIZE bytes.
+    /// \param dst staging span, at least sh2::shtp::HEADER_SIZE bytes.
     /// \return Staged length and edge taken when clearing the latch (AR-2), or
     /// INVALID_ARGUMENT for a short span. Empty or absent hubs return a
     /// successful empty transfer.
-    pico_sh2::Result<pico_sh2::ReceivedTransfer> read_transfer(
+    sh2::Result<sh2::ReceivedTransfer> read_transfer(
         std::span<std::uint8_t> dst) override;
 
     /// Send one frame to the hub.
-    pico_sh2::Result<void> write_transfer(
+    sh2::Result<void> write_transfer(
         std::span<const std::uint8_t> frame) override;
 
     /// Microseconds since boot, from the SDK timer.

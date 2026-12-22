@@ -70,7 +70,7 @@ change (EN-06.1).
 
 ### Affected repositories
 
-pico-bno085; pico-sh2:FW-5, which holds the protocol-layer partner.
+pico-bno085; sh2:FW-5, which holds the protocol-layer partner.
 
 ## FW-3 — `service()` cross-core guarantee
 
@@ -136,13 +136,13 @@ combinations that select them are out of scope for the driver.
 
 ### Why it is not built
 
-pico-sh2's transport interface models readiness through a data-ready signal.
-UART support depends on changing that interface (pico-sh2:FW-3).
+sh2's transport interface models readiness through a data-ready signal.
+UART support depends on changing that interface (sh2:FW-3).
 
 ### What would have to be true to build it
 
-pico-sh2 UART support needs to be complete before this driver can add a UART
-transport and startup sequence (pico-sh2:FW-3).
+sh2 UART support needs to be complete before this driver can add a UART
+transport and startup sequence (sh2:FW-3).
 
 ### Version cost
 
@@ -150,7 +150,7 @@ The transport interface change is breaking (EN-06.1).
 
 ### Affected repositories
 
-pico-bno085; pico-sh2:FW-3.
+pico-bno085; sh2:FW-3.
 
 ## FW-6 — Decoder captures from the bench
 
@@ -158,7 +158,7 @@ pico-bno085; pico-sh2:FW-3.
 
 No reports are captured from the part for the sensors beyond the core set
 (significant motion, shake, flip, pickup, sleep, tilt, pocket, circle, heart
-rate and personal activity), so pico-sh2 has no real golden vectors for them.
+rate and personal activity), so sh2 has no real golden vectors for them.
 
 ### Why it is not built
 
@@ -167,16 +167,16 @@ manual reading as a decoder can reproduce its mistakes.
 
 ### What would have to be true to build it
 
-Each sensor needs a benchmark capture to supply pico-sh2's expected report
-bytes (pico-sh2:FW-2).
+Each sensor needs a benchmark capture to supply sh2's expected report
+bytes (sh2:FW-2).
 
 ### Version cost
 
-Adding captures and pico-sh2 decoders is not breaking (EN-06.1).
+Adding captures and sh2 decoders is not breaking (EN-06.1).
 
 ### Affected repositories
 
-pico-bno085; pico-sh2:FW-2, where the decoder table and vectors land.
+pico-bno085; sh2:FW-2, where the decoder table and vectors land.
 
 ## FW-7 — Bench USB throughput with payload lines
 

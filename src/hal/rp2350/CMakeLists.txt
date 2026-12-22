@@ -31,7 +31,7 @@ target_link_libraries(pico_bno085_hal
     PUBLIC
         pico_bno085::driver
         pico_bno085::hal_core
-        pico_sh2::sh2
+        sh2::sh2
     PRIVATE
         pico_bno085_strict)
 

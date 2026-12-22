@@ -635,7 +635,7 @@ def case_reset(dev, cfg):
     # Executable-channel reset tests recovery without clearing calibration.
     dev.send("reset")
     ready = dev.wait_for("# ready", READY_TIMEOUT_S)
-    # READY precedes completion of sensor reapplication (AR-3). Poll until
+    # READY precedes the hub's confirmation of each sensor (AR-3). Poll until
     # the recovery counters settle.
     after = {}
     while time.monotonic() - start < RECOVERY_TIMEOUT_S:
@@ -649,13 +649,21 @@ def case_reset(dev, cfg):
     recovered = after.get("recoveries", 0) > before.get("recoveries", 0)
     reenabled = (after.get("reenabled", 0)
                  >= before.get("reenabled", 0) + want_reenabled)
+    # Counters cannot show that reports resumed (AR-3).
+    events, stats = dev.collect_run(cfg.duration * 1000)
+    events = only(events, cfg.sensor)
+    still_ready = stats.get("ready", 0) == 1
+    # Half the requested count separates a stream from one that stopped early.
+    resumed = len(events) >= cfg.rate_hz * cfg.duration / 2
     return {
         "test": "b-reset",
-        "passed": ready is not None and recovered and reenabled,
+        "passed": ready is not None and recovered and reenabled
+                  and resumed and still_ready,
         "recovery_ms": round(recovery_ms, 1),
         "sensors_to_restore": want_reenabled,
         "recoveries": after.get("recoveries", 0),
         "reenabled": after.get("reenabled", 0),
+        "events_after_reset": len(events),
     }
 
 
@@ -750,7 +758,7 @@ def case_heap(dev, cfg):
     interval_us = round(1_000_000 / cfg.rate_hz)
     isolate(dev, cfg.sensor)
     enable(dev, cfg.sensor, interval_us)
-    dev.collect_run(cfg.duration * 1000)
+    _, stats = dev.collect_run(cfg.duration * 1000)
     dev.send("heap")
     line = dev.wait_for("# heap", 2.0) or ""
     fields = {}
@@ -762,7 +770,8 @@ def case_heap(dev, cfg):
     armed = fields.get("armed", 0) == 1
     return {
         "test": "b-heap",
-        "passed": armed and growth == 0,
+        # A faulted driver allocates nothing and must not pass (AR-7).
+        "passed": armed and growth == 0 and stats.get("ready", 0) == 1,
         "armed": armed,
         "growth_bytes": growth,
     }
@@ -820,7 +829,8 @@ def case_soak(dev, cfg):
     return {
         "test": "b-soak",
         "passed": bool(events) and gaps == 0 and drops == 0
-                  and restarts == 0 and resets == 0,
+                  and restarts == 0 and resets == 0
+                  and stats.get("ready", 0) == 1,
         "seconds": cfg.soak_duration,
         "events": len(events),
         "seq_gaps": gaps,

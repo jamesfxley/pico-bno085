@@ -23,6 +23,7 @@
 #include "sh2/sh2/startup_phase.hpp"
 #include "sh2/shtp/channels.hpp"
 #include "sh2/testing/fake_hub.hpp"
+#include "sh2/testing/frame_builder.hpp"
 #include "sh2/util/result.hpp"
 
 namespace pico_bno085 {
@@ -75,6 +76,16 @@ void drive_to_ready(FakeHub& hub, Bno085& driver, std::uint8_t re_seq = 0) {
     hub.queue_transfer(frame(2, re_seq, initialize_response(0)), 0);
     driver.service();
     ASSERT_TRUE(driver.ready());
+}
+
+// Queue the hub's confirmation of a Set Feature (1000-3927 §5.2.2).
+void queue_confirmation(FakeHub& hub, std::uint8_t seq, SensorId sensor,
+                        std::uint32_t granted_us = 10'000) {
+    hub.queue_transfer(
+        frame(2, seq,
+              sh2::testing::feature_response(static_cast<std::uint8_t>(sensor),
+                                             granted_us)),
+        0);
 }
 
 std::uint8_t write_report_id(const FakeHub::CapturedWrite& write) {
@@ -478,6 +489,11 @@ TEST(Bno085, ReEnablesDesiredSensorsAfterHubReset) {
 
     EXPECT_EQ(count_set_feature(hub, SensorId::ROTATION_VECTOR), 2);
     EXPECT_EQ(count_set_feature(hub, SensorId::ACCELEROMETER), 2);
+    EXPECT_EQ(driver.stats().sensors_reenabled, 0U);  // sent, not confirmed
+
+    queue_confirmation(hub, 2, SensorId::ROTATION_VECTOR);
+    queue_confirmation(hub, 3, SensorId::ACCELEROMETER);
+    driver.service();
     const Stats stats = driver.stats();
     EXPECT_EQ(stats.recoveries, 1U);
     EXPECT_EQ(stats.sensors_reenabled, 2U);
@@ -512,6 +528,11 @@ TEST(Bno085, ReEnablesDesiredSensorsAfterAnUnacknowledgedRead) {
     driver.service();  // flush the recovery re-apply
     EXPECT_EQ(count_set_feature(hub, SensorId::ROTATION_VECTOR), 2);
     EXPECT_EQ(count_set_feature(hub, SensorId::ACCELEROMETER), 2);
+    EXPECT_EQ(driver.stats().sensors_reenabled, 0U);  // sent, not confirmed
+
+    queue_confirmation(hub, 2, SensorId::ROTATION_VECTOR);
+    queue_confirmation(hub, 3, SensorId::ACCELEROMETER);
+    driver.service();
     const Stats stats = driver.stats();
     EXPECT_EQ(stats.recoveries, 1U);
     EXPECT_EQ(stats.sensors_reenabled, 2U);
@@ -847,10 +868,12 @@ TEST(Bno085, ResetRestartsTheHandshakeAndReEnablesSensors) {
     // Readvertisement triggers recovery and sensor reapplication (AR-3).
     drive_to_ready(hub, driver, /*re_seq=*/1);
     driver.service();
+    queue_confirmation(hub, 2, SensorId::ROTATION_VECTOR);
+    driver.service();
 
     EXPECT_EQ(driver.stats().hub_resets, 1U);
     EXPECT_EQ(driver.stats().recoveries, 1U);
-    EXPECT_GT(driver.stats().sensors_reenabled, 0U);
+    EXPECT_EQ(driver.stats().sensors_reenabled, 1U);
     EXPECT_EQ(driver.enabled_count(), 1U);
     // Check actual Set Feature traffic before and after reset.
     EXPECT_EQ(count_set_feature(hub, SensorId::ROTATION_VECTOR), 2);

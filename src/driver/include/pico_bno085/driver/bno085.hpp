@@ -104,7 +104,7 @@ inline constexpr std::uint64_t BNO085_RESET_HOLD_US = 2'000;
 inline constexpr std::uint64_t BNO085_BOOT_DELAY_US = 100'000;
 /// Startup phase timeout in microseconds.
 inline constexpr std::uint64_t BNO085_STARTUP_PHASE_TIMEOUT_US = 200'000;
-/// Command and FRS response timeout in microseconds.
+/// Command, FRS and feature response timeout in microseconds.
 inline constexpr std::uint64_t BNO085_TRANSACTION_TIMEOUT_US = 500'000;
 
 /// \}
@@ -147,7 +147,8 @@ struct Stats {
     std::uint32_t hub_resets = 0;
     /// Returns to READY after a reset. Never exceeds \ref hub_resets.
     std::uint32_t recoveries = 0;
-    /// Set Feature reports reissued during recovery, excluding initial startup.
+    /// Desired sensors the hub confirmed after a reset, each once per reset.
+    /// Excludes initial startup (AR-3).
     std::uint32_t sensors_reenabled = 0;
     /// enable_sensor() calls rejected because the desired table was full
     /// (BR-1).
@@ -181,23 +182,35 @@ class Bno085 {
 
     /// Advance the session on each main-loop pass.
     /// Desired sensors are reapplied after startup and reset recovery (AR-3).
+    /// A hub that stops answering faults the driver (AR-7).
+    /// With a sensor enabled, call at least every 50 ms (TR-2).
     void service();
 
     /// Whether startup has completed and the hub is ready for Set Feature.
     [[nodiscard]] bool ready() const { return session_.ready(); }
 
-    /// The session's current state.
-    [[nodiscard]] sh2::SessionState state() const { return session_.state(); }
+    /// The session's state, or FAULTED when faulted().
+    [[nodiscard]] sh2::SessionState state() const {
+        return hub_unresponsive_ ? sh2::SessionState::FAULTED
+                                 : session_.state();
+    }
 
-    /// Whether the session has faulted.
-    [[nodiscard]] bool faulted() const { return session_.faulted(); }
+    /// Whether startup failed (TR-1) or the hub stopped answering (AR-7).
+    /// begin() restarts from either.
+    [[nodiscard]] bool faulted() const {
+        return hub_unresponsive_ || session_.faulted();
+    }
 
     /// The fault, when faulted().
-    [[nodiscard]] Error fault() const { return from_sh2(session_.fault()); }
+    [[nodiscard]] Error fault() const {
+        return hub_unresponsive_ ? Error::TIMEOUT : from_sh2(session_.fault());
+    }
 
-    /// The current startup phase, or the phase where the session faulted.
+    /// The current startup phase, or the phase where startup faulted.
+    /// COMPLETE when the hub stopped answering after startup (AR-7).
     [[nodiscard]] sh2::StartupPhase startup_phase() const {
-        return session_.startup_phase();
+        return hub_unresponsive_ ? sh2::StartupPhase::COMPLETE
+                                 : session_.startup_phase();
     }
 
     /// Set where decoded sensor events are delivered. Forwarded to the session.
@@ -253,6 +266,9 @@ class Bno085 {
     };
 
     /// Record a sensor configuration for immediate send or later reapplication.
+    /// A sensor the hub does not confirm faults the driver. Each call starts
+    /// the attempts again, so calls repeated within 1.5 s postpone the fault
+    /// (AR-3).
     /// \param sensor the sensor to configure.
     /// \param options how it should run; zero report_interval_us disables.
     /// \return UNSUPPORTED for a new sensor beyond the cap. No sensor is
@@ -369,7 +385,13 @@ class Bno085 {
 
     /// Restart through the executable channel and reapply desired sensors
     /// after the handshake (1000-3600 §2.2).
-    Result<void> reset() { return from_sh2(session_.request_reset()); }
+    /// \return NOT_READY after an AR-7 fault, which only begin() clears.
+    Result<void> reset() {
+        if (hub_unresponsive_) {
+            return Error::NOT_READY;
+        }
+        return from_sh2(session_.request_reset());
+    }
 
     /// Request the oscillator type, delivered to the command sink in R0
     /// (1000-3625 §6.4.8).
@@ -399,34 +421,65 @@ class Bno085 {
     }
 
     /// Read-only access to the session, for state the façade does not forward.
+    /// After an AR-7 fault it reads STARTING, because the hub is held in reset.
     [[nodiscard]] const sh2::Session& session() const { return session_; }
 
    private:
     sh2::FeatureConfig* find_desired(sh2::reports::SensorId sensor);
 
-    // Insert or update a configuration. Return nullptr for a new sensor
-    // beyond the cap (BR-1).
-    sh2::FeatureConfig* store_desired(const sh2::FeatureConfig& config);
-
     void erase_desired(sh2::reports::SensorId sensor);
 
-    // Enqueue pending sensors in table order until the TX queue fills.
-    // The next service() flushes the queue and resumes (BR-2).
-    void pump_reapply();
+    // Send unsent requests in table order until the TX queue fills; the next
+    // service() flushes the queue and resumes (BR-2). Requests the hub has not
+    // confirmed in time become unsent again. Return false when one has used
+    // its last attempt or cannot be written (AR-3, AR-7).
+    bool pump_requests();
 
-    // Mark all entries pending for subsequent service() calls.
-    void schedule_reapply();
+    // Mark every request unsent.
+    void schedule_reapply(bool after_reset);
+
+    // Whether every write has been refused for as long as a request may stay
+    // unconfirmed. Call once per service() (AR-7).
+    bool writes_refused_too_long();
+
+    // Ask a silent hub for one sensor's configuration. Return false when it
+    // has answered none of the attempts (AR-7).
+    bool check_silence();
+
+    // Fault until begin(), with the hub held in reset (AR-7).
+    void fail_unresponsive();
 
     void on_hub_reset();
+    void on_feature(const sh2::FeatureConfig& granted);
     void on_diag(sh2::DiagEvent event);
 
+    sh2::IHalTransport* hal_;
     sh2::Session session_;
 
-    /// A desired configuration and its pending-send flag.
+    /// How far a Set Feature request has got.
+    enum class RequestState : std::uint8_t {
+        UNSENT,     ///< waiting for the TX queue
+        SENT,       ///< Set Feature queued
+        QUERIED,    ///< Get Feature Request queued after it
+        CONFIRMED,  ///< the hub reported the sensor as asked
+    };
+
+    /// A desired configuration and the progress of its request.
     struct Desired {
         sh2::FeatureConfig config{};
-        bool pending = false;
+        std::uint64_t queried_at_us = 0;
+        std::uint8_t attempts = 0;
+        RequestState request = RequestState::UNSENT;
+        bool after_reset = false;  // confirmation counts as a re-enable
     };
+
+    // Insert or update a configuration. Return nullptr for a new sensor
+    // beyond the cap (BR-1).
+    Desired* store_desired(const sh2::FeatureConfig& config);
+
+    // Queue one attempt's Set Feature. Its timeout starts with the Get Feature
+    // Request that follows.
+    sh2::Result<void> send_request(Desired& desired);
 
     /// The desired-sensor table type.
     using DesiredMap =
@@ -437,9 +490,19 @@ class Bno085 {
     bool was_ready_ = false;      // last observed session READY state
     bool pending_reset_ = false;  // a hub reset occurred; recovery is in flight
 
-    // A reapplication pass can span several service() calls.
-    bool reapply_active_ = false;
-    bool reapply_after_reset_ = false;  // this re-apply follows a hub reset
+    // The hub is silent while the session's cargo count stands still (AR-7).
+    std::uint64_t heard_at_us_ = 0;
+    std::uint64_t probed_at_us_ = 0;
+    std::uint32_t cargoes_heard_ = 0;
+    std::uint8_t probes_ = 0;
+
+    // Writes refused since the last accepted one (AR-7).
+    std::uint64_t refused_at_us_ = 0;
+    std::uint32_t cargoes_written_ = 0;
+    std::uint32_t write_errors_ = 0;
+    bool writes_refused_ = false;
+
+    bool hub_unresponsive_ = false;
 
     // A diagnostic storm must not put printf in service() once per event.
     std::uint32_t diag_events_ = 0;

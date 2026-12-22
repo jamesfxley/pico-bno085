@@ -57,7 +57,7 @@ off before it selects a bus, because the checklist counts `E` lines.
 | `b-lat` | Worst HINTN-to-read service gap |
 | `b-heap` | Post-init heap growth is zero |
 | `b-parity` | Both buses deliver the same stream |
-| `b-reset` | Recovery and desired-sensor re-enable |
+| `b-reset` | Recovery, desired-sensor re-enable and resumed reports |
 | `b-soak` | A long run with the error counters at zero |
 
 `b-soak` takes an hour and is excluded from default runs. It is selected by

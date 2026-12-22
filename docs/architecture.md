@@ -114,15 +114,27 @@ can create startup outliers (HR-5).
 
 `Session` implements the protocol without retaining consumer intent. `Bno085`
 keeps a desired-sensor table and reapplies it after startup or reset. The table
-can exceed the transmit queue's depth, so per-entry pending flags let a pass
-resume over several `service()` calls. Flags remain attached to entries when
-sensors are enabled or disabled between calls.
+can exceed the transmit queue's depth, so each entry holds the state of its own
+request and a pass can resume over several `service()` calls. The state stays
+with its entry when sensors are enabled or disabled between calls.
+
+A request is a Set Feature and a Get Feature Request, and is complete when the
+hub's Get Feature Response names the sensor (AR-3). The Set Feature alone does
+not serve, because the hub need not answer one that changes nothing. An input
+report is not used as confirmation, because an on-change sensor can stay quiet.
+For the same reason silence is tested by asking the hub for a configuration, not
+by a limit on the time between reports (AR-7).
+
+A hub that does not answer faults the driver as a startup deadline does, so an
+application has one way to notice a lost hub and one way to restart it. The
+fault restarts the session and stops servicing it, which holds NRST asserted
+and makes commands and `reset()` return `NOT_READY`.
 
 An outstanding reset triggers reapplication even if the entire handshake
 completes within one `service()` call and no not-ready state is observed.
 `enable_sensor()` reports `APPLIED` or `DEFERRED`, allowing a caller to tell
-whether its recorded configuration has been sent. A full queue schedules
-reapplication. Reissuing Set Feature is idempotent.
+whether its recorded configuration has been sent. A full queue leaves the
+request unsent for the next `service()`. Reissuing Set Feature is idempotent.
 
 Typed tare axes and basis prevent exchanging the two arguments. Named
 calibration fields prevent exchanging positional flags. `TareAxes` exposes

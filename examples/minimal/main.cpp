@@ -58,14 +58,14 @@ int main() {
         return 1;
     }
 
-    // Non-blocking startup otherwise leaves an unresponsive hub silent.
-    // startup_phase() identifies the expired deadline (TR-1).
+    // An unresponsive hub is otherwise silent. startup_phase() identifies the
+    // expired startup deadline (TR-1), or COMPLETE after startup (AR-7).
     bool fault_reported = false;
     while (true) {
         imu.service();
         if (imu.faulted() && !fault_reported) {
             fault_reported = true;
-            PICO_LOG_ERROR << "bno085 startup faulted in phase "
+            PICO_LOG_ERROR << "bno085 faulted in phase "
                            << static_cast<int>(imu.startup_phase())
                            << ", error " << static_cast<int>(imu.fault());
         }

@@ -47,6 +47,8 @@ concerns Game Rotation Vector. Within one run, `b-rv400` precedes `b-girv`.
 | `pico2-v0.1-large.json` | large | 2026-11-03 23:27 | pico-bno085 0.1.1, `272549a`; bench image SHA-256 `7887a3f690653be8fc6b68158449f7a713f7c4c594e2843190c42ca53add57e1` |
 | `pico2-v0.2-default.json` | default | 2026-12-11 14:37 | pico-bno085 0.2.0, `ac4e602`; bench image SHA-256 `090d3c844ed6b8ce9d1a5ddfc2810e40f7a25c2619c4cb0862544dc23afc8c21` |
 | `pico2-v0.2-large.json` | large | 2026-12-11 15:40 | pico-bno085 0.2.0, `ac4e602`; bench image SHA-256 `fbb75f1b3c2a56f101a346dcfe796e6ea7eaedce1e5e1e4d0cf7b7aa4e701ca2` |
+| `pico2-v0.3-default.json` | default | 2026-12-22 14:08 | pico-bno085 0.3.0, `b34f586`; bench image SHA-256 `01fb2cab800ed9a2ac2edb42579cf8d4d1bdb447a23d93872c180305d147a131` |
+| `pico2-v0.3-large.json` | large | 2026-12-22 15:11 | pico-bno085 0.3.0, `b34f586`; bench image SHA-256 `c6cabbd0ac77ade8732686920c33925b554414fab3b5fd3b65e3de07e5da662b` |
 
 Every run used a Pico 2 W with a BNO085, wired per the usage guide. The
 session bus was SPI. Firmware used `CMAKE_BUILD_TYPE` Release, `PICO_PLATFORM`

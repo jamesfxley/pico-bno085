@@ -49,6 +49,8 @@ concerns Game Rotation Vector. Within one run, `b-rv400` precedes `b-girv`.
 | `pico2-v0.2-large.json` | large | 2026-12-11 15:40 | pico-bno085 0.2.0, `ac4e602`; bench image SHA-256 `fbb75f1b3c2a56f101a346dcfe796e6ea7eaedce1e5e1e4d0cf7b7aa4e701ca2` |
 | `pico2-v0.3-default.json` | default | 2026-12-22 14:08 | pico-bno085 0.3.0, `b34f586`; bench image SHA-256 `01fb2cab800ed9a2ac2edb42579cf8d4d1bdb447a23d93872c180305d147a131` |
 | `pico2-v0.3-large.json` | large | 2026-12-22 15:11 | pico-bno085 0.3.0, `b34f586`; bench image SHA-256 `c6cabbd0ac77ade8732686920c33925b554414fab3b5fd3b65e3de07e5da662b` |
+| `pico2-v0.4-default.json` | default | 2026-12-23 08:19 | pico-bno085 0.4.0, `2787df0`; bench image SHA-256 `20608f3582945b0515ccbcf060149f4057e9ceb33ffad6576a456b1e6b7e7dd3` |
+| `pico2-v0.4-large.json` | large | 2026-12-23 09:23 | pico-bno085 0.4.0, `2787df0`; bench image SHA-256 `054eeb221be2f45d96546138d764195b72f32ea2bd97ddc0b6881d5aae4c4814` |
 
 Every run used a Pico 2 W with a BNO085, wired per the usage guide. The
 session bus was SPI. Firmware used `CMAKE_BUILD_TYPE` Release, `PICO_PLATFORM`
@@ -57,3 +59,7 @@ flash of the bench image; all twelve cases, `b-soak` for 3600 s. Every case
 passed in every run. In `b-i2c100` sensor 0x01 delivered 126.9 Hz at the
 100 Hz requested in every run; the gate passes it, and the cause is not
 established.
+
+`recovery_ms` in `b-reset` ends when `sensors_reenabled` rises. From 0.4.0 that
+is the hub's confirmation of the sensor (OR-1); in earlier runs it is the queuing
+of the request, so the two are not comparable.

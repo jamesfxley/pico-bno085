@@ -77,10 +77,10 @@ Common rules follow the
   the read as edged (AR-2).
 - Protocol-select pins change with NRST asserted. The wiring supports both
   buses without jumper changes (HR-3).
-- Queue-full enables return `DEFERRED` and schedule reapplication. Queue-full
-  disables return `NO_ROOM` and retain their desired entry (BR-2).
+- Queue-full enables return `DEFERRED` and are sent by a later `service()`.
+  Queue-full disables return `NO_ROOM` and retain their desired entry (BR-2).
 - Reapplication after reset resumes across `service()` calls using per-entry
-  flags because the sensor table can exceed queue depth (AR-3).
+  request state because the sensor table can exceed queue depth (AR-3).
 - The façade returns `pico_bno085::Error`. Transports implement the sh2
   contract and return `sh2::Sh2Error` (AR-4). The specification owns the
   exhaustive mapping requirement. A retained SPI duplex cargo is ready with

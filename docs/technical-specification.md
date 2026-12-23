@@ -69,8 +69,24 @@ The public API (`namespace pico_bno085`, headers under `pico_bno085/`) follows
   desired configuration of each enabled sensor and, when the session re-reaches
   READY after a spontaneous hub reset (`sh2:SR-5`), re-applies every desired
   configuration without consumer intervention. The desired table describes
-  intent, not session state, so it survives the reset. Host-tested against the
-  `FakeHub` reset path (`bno085_test`).
+  intent, not session state, so it survives the reset.
+
+  Every desired-sensor request, whether sent at startup, on `enable_sensor()` or
+  after a reset, is a Set Feature followed by a Get Feature Request for the same
+  sensor, and is complete when a Get Feature Response names the sensor. The
+  second message is needed because the hub answers a Set Feature when the
+  sensor's operating mode changes (1000-3927 §1.3.5), so one that repeats the
+  current configuration can go unanswered; the hub responds to a Get Feature
+  Request (1000-3625 §6.5.3). The granted interval can differ from the request
+  (1000-3927 §5.2.2), so only whether it is zero is compared: zero means the
+  sensor is off. The driver therefore does not detect a hub that ignores a
+  change to a sensor that is already running.
+
+  A request not confirmed within its timeout is sent again, three times in all
+  (TR-2); after the last timeout the driver faults (AR-7). Another
+  `enable_sensor()` call for the sensor starts the attempts again. How the hub
+  answers a request for a sensor it does not have is UNCONFIRMED. Host-tested by
+  `bno085_test` and `hub_silence_test`.
 - **AR-4 — Driver-owned error taxonomy.** Every fallible
   entry point on the façade returns `pico_bno085::Result<T>`, which carries
   `pico_bno085::Error`. sh2's `Sh2Error` is mapped at the boundary by
@@ -97,6 +113,19 @@ The public API (`namespace pico_bno085`, headers under `pico_bno085/`) follows
   `Session` constructor compares the driver's binding with the library's and
   aborts on a difference (`sh2:AR-5`). It does not see the consumer's binding,
   so a difference there is not caught at run time.
+- **AR-7 — A hub that stops answering faults the driver.** While READY with a
+  sensor enabled, the driver sends a Get Feature Request when no cargo has
+  arrived within the silence limit (TR-2). The hub responds to one whatever its
+  sensors report (1000-3625 §6.5.3), so a sensor at rest is not mistaken for a
+  lost hub; any cargo ends the silence. The driver faults with `TIMEOUT` when
+  the hub answers no probe, does not confirm a sensor request (AR-3), or has
+  refused every write for the refusal limit while such a request is outstanding
+  (TR-2).
+  Then `ready()` is false, `startup_phase()` is `COMPLETE`, commands and
+  `reset()` return `NOT_READY` and the hub is held in reset until `begin()`. A
+  command or FRS operation in progress is dropped without a completion. A hub
+  that answers but sends no reports is not detected. Host-tested by
+  `hub_silence_test`.
 
 ## 3. Hardware requirements (HR)
 
@@ -329,12 +358,24 @@ alike.
   phase (advertisement, reset-complete, initialize) is deadline-bounded, and
   on timeout faults with `TIMEOUT` and records the phase in `startup_phase()`.
   Host-tested by `bno085_test`.
+- **TR-2 — Request and silence limits.** Each attempt at a sensor request
+  (AR-3) or a probe (AR-7) is allowed 500 ms from when its Get Feature Request
+  is queued, and each has three attempts. A probe that a full queue refuses
+  counts as an attempt. The refusal limit is 1.5 s, the length of
+  three attempts, counted from the first refused write since one was accepted. A
+  hub is silent after 2 s in which no cargo arrives. An unconfirmed request
+  therefore faults after 1.5 s and a silent hub after 3.5 s, each plus the time
+  requests wait in the queue and the time between `service()` calls. One write
+  can leave per call while input is waiting, so with a sensor enabled
+  `service()` is called at least every 50 ms. The limits are guards: the cited
+  documents give no maximum response time. Host-tested by `hub_silence_test`.
 
 ## 7. Observability requirements (OR)
 
 - **OR-1 — Stats counter set.** The driver exposes a normative `Stats` snapshot
   of the policy counters it alone owns: `hub_resets`, `recoveries`,
-  `sensors_reenabled`, `config_rejections`, the current `enabled_sensors` count,
+  `sensors_reenabled` (sensors the hub confirmed after a reset, AR-3),
+  `config_rejections`, the current `enabled_sensors` count,
   and `diag_events` (OR-2). The invariant `recoveries ≤ hub_resets` holds, and
   the set is self-consistent under `FakeHub` reset injection (`bno085_test`).
 
@@ -593,10 +634,11 @@ bytes the firmware prints. The SH-2 manual is 1000-3625 and the datasheet
 |-----|---------|----------------|
 | AR-1 | `b-heap` (device); the footprint gate, in the `firmware` group | Heap growth after init is zero; separately, each example image's static RAM and flash are within budget |
 | AR-2 | `edge_latch_test` (host API exercise, not tearing proof); review of the `emb_util:CR-2` seqlock choice and exchange-then-load order, `ConsumeAnchorsTheReadToTheEdgeLatchedBeforeIt`; review (the exchange-then-load order inside `consume()`, and every return of `i2c_hal_transport.cpp` and `spi_hal_transport.cpp` carrying `consume()`'s edge) | Review confirms a non-preemptible interrupt writer and an exchange before timestamp load; dispatch changes preserve the IRQ bank state, begin enables it, and end does not change it; a read is anchored to the edge `consume()` returns, latched before it clears the flag |
-| AR-3 | `bno085_test` `ReEnablesDesiredSensorsAfterHubReset`, `ResetRestartsTheHandshakeAndReEnablesSensors`, `ReEnablesDesiredSensorsAfterAnUnacknowledgedRead`; `tests/device/main.cpp` — `hub-reset-restores-desired-sensor` | Every desired sensor is re-applied after a hub reset, whether the re-handshake is drained over several calls or in one `service()`, and after a transport read error while READY. Device case: on default I2C, READY and a rotation-vector event arrive under separate 3 s guards; after one non-destructive `reset()` request, the reset, recovery and sensor-reapply counters advance, READY returns and a fresh rotation-vector event arrives within a shared 3 s guard, without another enable request. Guards detect a stalled case, not recovery latency. All device cases share a 14 s service-loop guard, leaving room for a bounded service call and console output within 20 s of console attachment |
+| AR-3 | `bno085_test` `ReEnablesDesiredSensorsAfterHubReset`, `ResetRestartsTheHandshakeAndReEnablesSensors`, `ReEnablesDesiredSensorsAfterAnUnacknowledgedRead`; `hub_silence_test` `ReportsResumeWhenTheHubActsOnTheRequest`, `ReportsResumeAfterTheHubIgnoresOneRequest`, `RepeatingAConfigurationDoesNotFault`, `ALostAnswerIsRecovered`, `AZeroIntervalIsConfirmedAndNotProbed`, `TheThirdAttemptIsTheLast`, `OneUnconfirmedSensorAmongSeveralFaults`, `AChangeDeferredByAFullQueueReachesTheHub`, `AnEarlierAnswerDoesNotConfirmADeferredChange`, `ARequestIgnoredAtStartupIsSentAgain`, `ARequestIgnoredWhileReadyIsSentAgain`, `AnyRunningIntervalConfirmsTheRequest`; bench `b-reset` (device); `tests/device/main.cpp` — `hub-reset-restores-desired-sensor` | Every desired sensor is re-applied after a hub reset, whether the re-handshake is drained over several calls or in one `service()`, and after a transport read error while READY. `sensors_reenabled` rises only on the hub's confirmation; an ignored request or a lost answer is recovered, a repeated configuration is confirmed, and the third attempt is the last. `b-reset` passes only when the counters settle, at least half the requested number of events then arrives and the driver is still READY. Device case: on default I2C, READY and a rotation-vector event arrive under separate 3 s guards; after one non-destructive `reset()` request, the reset, recovery and sensor-reapply counters advance, READY returns and a fresh rotation-vector event arrives within a shared 3 s guard, without another enable request. Guards detect a stalled case, not recovery latency. All device cases share a 14 s service-loop guard, leaving room for a bounded service call and console output within 20 s of console attachment |
 | AR-4 | `bno085_test` — `MapsEachProtocolCodeToOneADriverCallerCanActOn`, `CollapsesTheFramingCodesADriverCallerCannotSeparate`; the compiler | Each `sh2::Sh2Error` maps to exactly one `pico_bno085::Error`, with the four framing codes collapsed onto `PROTOCOL` and both capacity codes onto `NO_ROOM`; the switch names every enumerator and carries no `default:`, so an enumerator a later sh2 appends is a `-Wswitch` error under `-Werror` |
 | AR-5 | `consumer` gate case `pico-w-refused` in `house.toml` | A consumer adding the driver on `pico_w` fails at configure, saying `PICO_BNO085 needs PICO_PLATFORM rp2350` |
 | AR-6 | `tests/device/main.cpp` — `target-consumer-matches-session-binding`; the later device cases | The device-test image compares the two bindings member by member and names each member that differs; the sessions that the later cases use are constructed without an abort |
+| AR-7 | `hub_silence_test` `AHubSilentBeforeTheRequestDoesNotLeaveTheDriverReady`, `AHubSilentAfterConfirmingDoesNotLeaveTheDriverReady`, `AFaultStopsTheDriverUntilBegin`, `AQuietSensorOnAnAnsweringHubDoesNotFault`, `AFullQueueDoesNotHideASilentHub`, `RefusedWritesFaultAnOutstandingRequest`, `RefusedWritesWithNoRequestOutstandingDoNotFault`, `EndedRefusalsDoNotFaultALaterRequest`, `RefusalsBeforeReadyDoNotFaultALaterRequest`, `AHubWithNoSensorEnabledIsNotProbed` | A hub that goes silent before or after confirming faults the driver, also with the TX queue full; a quiet sensor on an answering hub does not; the fault reads as stated and `begin()` recovers from it. Host evidence only: no device case silences the hub |
 | HR-1 | `bno085_test` `ATransportReportingNoDataIsNeverRead`; `edge_latch_test` `ConsumeWithoutAnEdgeCountsALevelFallback`, `AnEdgeWhoseLineHasRisenIsNotLatched`, `AnEdgeWhoseLineIsStillAssertedIsLatched`, `ADroppedEdgeLeavesTheNextOneItsOwnSpan`; `b-boot` (device); review of `TransportCore::data_ready()` and the SPI write's discard | Through a transport counting its reads, a READY driver serviced 100 times with no data ready issues no read, and with a transfer waiting reads it. A read with no latched edge counts one level fallback, and an edged read counts none. An edge whose line has risen sets no flag, timestamp or span, and the next live edge opens its own. `data_ready()` reports a stashed duplex cargo first, otherwise the live level; a null-header write discards its answering assertion. `b-boot` shows only that the hub stays on the bus over a quiet interval: a blind poll of a present hub stretches the clock or reads a null header, which `absent_reads` does not count |
 | HR-2 | `split_read_test` classification; `b-reset` (device) | `split_read_test` adjudicates it: `PICO_ERROR_GENERIC` is reported as hub absence and `PICO_ERROR_TIMEOUT` as a bus fault. `b-reset` exercises the absence path — the hub does leave the bus while resetting — but reads only that recovery completed, so it is a path exercise and not the criterion |
 | HR-3 | `strap_plan_test` `I2cHoldsResetThenStrapsEveryLineSa0Last`, `Sa0TakesTheAddressLevelItIsGiven`, `SpiHoldsResetAndLeavesSa0ToTheTransport`; review of `control_pins.cpp`; `b-boot` (device); `tests/device/main.cpp` — `default-straps-boot-each-bus` | NRST is asserted before any strap, PS1, PS0 and BOOTN take the selected bus's levels, and SA0 is driven last and only for I2C. That `ControlPins::init()` drives exactly the plan is review-only; the device case initialises the documented default I2C configuration, services until READY and ends it, then does the same for SPI, each under a 3 s guard. READY exercises the reset/strap path; it does not establish strap levels or reset pulse width. The guard detects a stalled case, not boot latency |
@@ -610,6 +652,7 @@ bytes the firmware prints. The SH-2 manual is 1000-3625 and the datasheet
 | BR-1 | `bno085_test`: `EnableCapRejectsNewSensorsWithoutEviction`, `ReEnablingUpdatesInPlaceWithoutConsumingCap` | A new sensor beyond the cap returns UNSUPPORTED and evicts nothing |
 | BR-2 | `bno085_test` `EnableDefersWhenTheQueueIsFull`, `DisableKeepsDesiredEntryWhenQueueFull` | With the queue full, an enable returns `DEFERRED` and reaches the hub once it drains, and a disable returns `NO_ROOM` and keeps its entry |
 | TR-1 | `bno085_test` `StartupDeadlineFaultsWithDistinctPhase`, `LaterStartupDeadlinesFaultWithTheirOwnPhase` | Each of the three startup deadlines faults with `TIMEOUT`, and `startup_phase()` names the phase |
+| TR-2 | `hub_silence_test` `AnUnconfirmedRequestFaultsAfterItsLastTimeout`, `TimeSpentInTheQueueDoesNotUseUpAnAttempt`, `ASilentHubFaultsAfterItsLastProbe`, `AFullTableIsConfirmedAtTheSlowestServiceRate`, `TheClockWrapDoesNotChangeTheSilenceLimit`, `TheClockWrapDoesNotChangeTheRequestTimeout`, `TheClockWrapDoesNotChangeTheRefusalLimit` | Each attempt, probe and fault comes within 5 ms of its limit, and the first probe within 10 ms; a full sensor table is confirmed with `service()` every 50 ms; time a request waits in the queue does not cause it to be sent again; across a wrap of the low 32 bits of the clock, each fault comes within 15 ms of its limit |
 | OR-1 | `bno085_test`: `StatsMirrorSessionAndTrackEnabled`, `SoakStatsRemainConsistentUnderResetInjection`; bench `stat` + `b-soak` (device) | Every counter changes only for its documented event. `hub_resets` counts host-requested resets as well as spontaneous ones, because the re-advertisement that reports one carries no mark of its cause; a long run leaves the error counters at zero |
 | OR-2 | `bno085_test` `EveryDiagnosticEventIsCounted` | Repeated events of one kind each increment the count, though only the first is logged |
 | LP-1 | `pico_bno085_bench_tests`: `BenchProtocol.ABufferThatIsTooSmallYieldsNoLine`, `WorstEnabledSetFitsHalfTheFullSpeedBulkCeiling`, `SequenceNumbersAboveOneHundredTwentySevenPrintInFull`; review of `poll_line` in `examples/bench/main.cpp` | A formatter writes no more than its buffer and returns no line if it does not fit; the widest line is 104 bytes against a 127-character limit; the command-length and terminator rules are review |

@@ -182,3 +182,51 @@ def test_an_invalid_phase_measurement_fails(tmp_path, rate_hz, gyro_period_us,
     dev = FakeDevice(0, gyro_period_us, rv_period_us)
     cfg = SimpleNamespace(rate_hz=rate_hz, duration=5, wire=False, output_dir=tmp_path)
     assert bench.case_rvphase(dev, cfg)["passed"] is False
+
+
+class ResetDevice:
+    """A device whose recovery counters settle, with or without reports."""
+
+    def __init__(self, sensors, ready=1):
+        self.sensors = sensors
+        self.ready = ready
+        self.resets = 0
+
+    def send(self, command):
+        self.resets += command == "reset"
+
+    def wait_for(self, prefix, _timeout):
+        if prefix == "# heap":
+            return "# heap armed=1 growth=0"
+        if prefix == "# stats":
+            return (f"# stats ready={self.ready} enabled=1 "
+                    f"recoveries={self.resets} reenabled={self.resets}")
+        return "# ok"
+
+    def collect_run(self, _duration):
+        events = [{"sensor": sensor} for sensor in self.sensors]
+        return events, {"ready": self.ready}
+
+
+@pytest.mark.parametrize(("sensors", "ready", "passed"), [
+    ([5] * 125, 1, True),
+    ([5] * 124, 1, False),  # reports resume, then stop
+    ([], 1, False),  # the counters settle but no report arrives
+    ([2] * 250, 1, False),  # another sensor reports, the restored one does not
+    ([5] * 250, 0, False),  # reports arrive, then the driver faults
+])
+def test_reset_passes_only_when_reports_resume(sensors, ready, passed):
+    cfg = SimpleNamespace(rate_hz=50, duration=5, sensor=5)
+    result = bench.case_reset(ResetDevice(sensors, ready), cfg)
+    assert result["passed"] is passed
+
+
+@pytest.mark.parametrize("ready", [0, 1])
+def test_a_faulted_driver_passes_neither_heap_nor_soak(ready):
+    cfg = SimpleNamespace(rate_hz=50, duration=5, soak_duration=5, sensor=5)
+    dev = ResetDevice([], ready)
+    assert bench.case_heap(dev, cfg)["passed"] is bool(ready)
+    dev.collect_run = lambda _ms: (
+        [{"sensor": 5, "seq": i, "event_us": 20000 * i} for i in range(250)],
+        {"ready": ready})
+    assert bench.case_soak(dev, cfg)["passed"] is bool(ready)

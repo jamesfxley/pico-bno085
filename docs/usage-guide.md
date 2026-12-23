@@ -153,7 +153,7 @@ If nothing streams, check the startup fault. `begin()` is non-blocking and
 loop reports a failed handshake:
 
 ```
-bno085 startup faulted in phase 3, error 2
+bno085 faulted in phase 3, error 2
 ```
 
 The phase is an `sh2::StartupPhase` and the error a `pico_bno085::Error`
@@ -161,7 +161,23 @@ The phase is an `sh2::StartupPhase` and the error a `pico_bno085::Error`
 Possible causes include a wrong address, an unpowered part or straps selecting
 the other bus. `WAIT_RESET_COMPLETE` or `WAIT_INITIALIZE` means the
 handshake failed after the advertisement. Framing or bus integrity can cause
-these failures.
+these failures. `COMPLETE` means the hub stopped answering after startup, or did
+not confirm a sensor request (AR-7).
+
+A fault stops every sensor and holds the hub in reset until the application
+calls `begin()`, which restarts the hub and re-applies the desired sensors. If
+the log says `sensor N not confirmed`, the hub may not support that sensor. Call
+`disable_sensor()` for it before `begin()`, or the fault returns. Calling
+`enable_sensor()` again within 1.5 s starts the attempts again and postpones the
+fault.
+
+The driver does not detect a hub that answers requests but sends no reports, or
+that ignores a change to a sensor already running. An application that depends
+on a sensor watches the age of its last report.
+
+With a sensor enabled, call `service()` at least every 50 ms (TR-2). When
+nothing arrives for 2 s, as with a long batch window or an on-change sensor at
+rest, the driver sends the hub one short request every 2 s.
 
 Then check H_INTN, the protocol-select straps and the SA0 address.
 Without a HINTN assertion, the driver issues no bus reads (HR-1).

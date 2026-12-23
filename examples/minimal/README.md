@@ -28,7 +28,8 @@ cannot fill it.
 
 The loop also reads `faulted()`. `begin()` is non-blocking, so a hub that
 never answers leaves an otherwise silent loop spinning; `startup_phase()`
-names the phase whose deadline expired. The [startup
+names the phase whose deadline expired, or `COMPLETE` if the hub stopped
+answering later. The [startup
 guide](../../docs/usage-guide.md#flash-and-run) explains the fault phases.
 
 ## Other features
